@@ -15,7 +15,7 @@ use crate::error::{AppError, AppResult};
 
 pub const GITHUB_API_BASE: &str = "https://api.github.com";
 pub const GITHUB_GRAPHQL_URL: &str = "https://api.github.com/graphql";
-const APP_USER_AGENT: &str = "Kanbit/0.3.3";
+const APP_USER_AGENT: &str = concat!("Kanbit/", env!("CARGO_PKG_VERSION"));
 const GITHUB_API_VERSION: &str = "2022-11-28";
 
 /// Tracked GitHub API rate-limit telemetry parsed from response headers.

@@ -8,8 +8,8 @@ No coding tools or zip files needed:
 
 1. Open the [latest release page](https://github.com/ahmadzamir1403/kanbit/releases/latest).
 2. Under **Assets**, download the installer for your OS:
-   - **Windows:** **`Kanbit_0.4.0_x64-setup.exe`** *(recommended — adds Start Menu & Desktop shortcuts automatically)*, or **`Kanbit-windows-x64.exe`** for a single-file portable app.
-   - **macOS (Apple Silicon & Intel):** **`Kanbit_0.4.0_universal.dmg`** (drag `Kanbit.app` into **Applications**).
+   - **Windows:** **`Kanbit_0.5.0_x64-setup.exe`** *(recommended — adds Start Menu & Desktop shortcuts automatically)*, or **`Kanbit-windows-x64.exe`** for a single-file portable app.
+   - **macOS (Apple Silicon & Intel):** **`Kanbit_0.5.0_universal.dmg`** (drag `Kanbit.app` into **Applications**).
 3. Double-click to install and launch.
    - *Windows SmartScreen ("Windows protected your PC"):* click **More info**, then **Run anyway**.
    - *macOS Gatekeeper (first launch):* open Terminal once and run `xattr -cr /Applications/Kanbit.app`, or go to **System Settings → Privacy & Security → Open Anyway**.
@@ -22,6 +22,7 @@ No coding tools or zip files needed:
 - **Multi-repository Kanban workspace:** Organize issues across organizations and repositories in **Grouped by Repo** mode or **Flat Issue Cards** mode with sub-issue progress, linked Pull Request states, and remembered folder collapse state.
 - **Drag-to-pin & verified close:** Drag any issue card into the top pinned strip to pin it without changing status, or drop it into the right-hand **Close issue** lane (with a confirmation dialog and optional closing comment) to close it on GitHub.
 - **Themes & custom backgrounds:** Switch between **Obsidian**, **Cyberpunk**, and **Nature** themes or import your own wallpaper with live blur and dim controls.
+- **Mentions and transfers:** Type `@` in descriptions or comments to choose a person. Transfer an issue to another repository from the inspector. Copied and externally dragged links include a trailing space for the next link.
 - **Right-hand issue inspector:** Edit titles and Markdown descriptions inline, switch status columns, update labels and assignees, review sub-issues and linked PRs, and post comments.
 - **Command palette (`Ctrl+K`):** Jump directly to any issue, filter by repository, switch themes, toggle display modes, or create a new issue from the keyboard.
 - **Interactive product walkthrough:** Click **Demo** in the sidebar or append `?mode=showcase` to open the choreographed Stageshow walkthrough.
