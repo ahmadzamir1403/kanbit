@@ -8,7 +8,7 @@ use crate::db::{outbox, queries};
 use crate::error::{AppError, AppResult};
 use crate::models::{
     AddCommentPayload, CreateIssueInput, CreateIssuePayload, Issue, IssueComment, IssueDetail,
-    IssuePatch, MoveStatusPayload,
+    IssuePatch, MoveStatusPayload, UserRef,
 };
 use crate::AppState;
 
@@ -311,4 +311,59 @@ pub async fn upload_issue_image(
         .github
         .upload_issue_image(&token, &repo_full_name, &filename, &data_base64)
         .await
+}
+
+#[tauri::command]
+pub async fn list_repo_collaborators(
+    state: State<'_, AppState>,
+    repo_full_name: String,
+) -> AppResult<Vec<UserRef>> {
+    let token = auth::get_token()?.ok_or_else(|| AppError::Auth("Sign in to load repository people.".into()))?;
+    state.github.fetch_repo_collaborators(&token, &repo_full_name).await
+}
+
+#[tauri::command]
+pub async fn transfer_issue(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    issue_id: String,
+    target_repo_id: String,
+) -> AppResult<Issue> {
+    let (issue, target) = state.db.with_conn(|conn| {
+        let issue = queries::get_issue_by_id(conn, &issue_id)?;
+        let target = queries::get_repository_by_id(conn, &target_repo_id)?;
+        let pending: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sync_outbox WHERE status IN ('PENDING', 'IN_FLIGHT') AND json_extract(payload_json, '$.issueId') = ?1)",
+            [&issue_id], |row| row.get(0))?;
+        if pending || issue.number <= 0 {
+            return Err(AppError::InvalidInput("Wait for this issue to finish syncing before transferring.".into()));
+        }
+        if issue.repo_id == target.id {
+            return Err(AppError::InvalidInput("Choose another repository.".into()));
+        }
+        Ok((issue, target))
+    })?;
+    let token = auth::get_token()?.ok_or_else(|| AppError::Auth("Sign in to transfer issues.".into()))?;
+    let result = state.github.transfer_issue(&token, &issue.id, &target.id).await?;
+    let remote = &result["transferIssue"]["issue"];
+    let number = remote["number"].as_i64().ok_or_else(|| {
+        AppError::GraphQL("Transfer response missing issue number".into())
+    })?;
+    let url = remote["url"].as_str().ok_or_else(|| {
+        AppError::GraphQL("Transfer response missing URL".into())
+    })?;
+    // GitHub may drop labels and assignees that are unavailable in the destination.
+    let labels = serde_json::to_string(&remote["labels"]["nodes"])?;
+    let assignees = serde_json::to_string(&remote["assignees"]["nodes"])?;
+    let updated = state.db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE issues SET repo_id = ?1, number = ?2, html_url = ?3, updated_at = ?4,
+             labels_json = ?5, assignees_json = ?6 WHERE id = ?7",
+            rusqlite::params![target.id, number, url, Utc::now().to_rfc3339(), labels, assignees, issue_id],
+        )?;
+        queries::get_issue_by_id(conn, &issue_id)
+    })?;
+    state.sync.nudge();
+    let _ = app.emit("board:updated", ());
+    Ok(updated)
 }

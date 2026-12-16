@@ -474,6 +474,31 @@ impl GitHubClient {
         Ok(ids)
     }
 
+    pub async fn fetch_repo_collaborators(
+        &self,
+        token: &str,
+        full_name: &str,
+    ) -> AppResult<Vec<UserRef>> {
+        let mut users = Vec::new();
+        for page in 1..=100 {
+            let url = format!("{GITHUB_API_BASE}/repos/{full_name}/collaborators?per_page=100&page={page}");
+            let resp = self.http().get(url)
+                .header(AUTHORIZATION, Self::auth_header(token)?)
+                .header(ACCEPT, "application/vnd.github+json")
+                .send().await?;
+            let batch: Vec<RestUser> = self.parse_json_response(resp).await?;
+            let done = batch.len() < 100;
+            users.extend(batch.into_iter().map(|u| UserRef {
+                login: u.login,
+                avatar_url: u.avatar_url,
+            }));
+            if done {
+                break;
+            }
+        }
+        Ok(users)
+    }
+
     /// Fetches all comments for an issue.
     pub async fn fetch_issue_comments(
         &self,

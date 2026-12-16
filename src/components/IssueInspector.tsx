@@ -1,3 +1,4 @@
+import { MarkdownTextarea } from './MarkdownTextarea';
 import {
   useEffect,
   useMemo,
@@ -11,6 +12,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import {
+  ArrowRightLeft,
   Check,
   CheckCircle2,
   Circle,
@@ -33,8 +35,8 @@ import {
   X,
 } from 'lucide-react';
 import { fileToImageUpload } from '../lib/markdown';
-import { uploadIssueImage } from '../lib/tauri';
-import type { IssueState, LinkedPr } from '../lib/types';
+import { uploadIssueImage, transferIssue, listAvailableRepos } from '../lib/tauri';
+import type { IssueState, LinkedPr, Repository } from '../lib/types';
 import { extractErrorMessage, useBoardStore } from '../store/boardStore';
 import { MarkdownContent } from './MarkdownContent';
 
@@ -185,6 +187,14 @@ export function IssueInspector() {
   const commentTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const commentFileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const [showAssigneeInput, setShowAssigneeInput] = useState(false);
+  const [showLabelInput, setShowLabelInput] = useState(false);
+  const [isTransferring, setIsTransferring] = useState(false);
+  const [showTransfer, setShowTransfer] = useState(false);
+  const [targetRepoId, setTargetRepoId] = useState('');
+  const [transferRepos, setTransferRepos] = useState<Repository[]>([]);
+  const [transferError, setTransferError] = useState('');
+
   // Labels & assignees inline inputs
   const [newLabelName, setNewLabelName] = useState('');
   const [newAssigneeLogin, setNewAssigneeLogin] = useState('');
@@ -214,6 +224,11 @@ export function IssueInspector() {
     setDraftBody(issue.body);
     setNewLabelName('');
     setNewAssigneeLogin('');
+    setShowLabelInput(false);
+    setShowAssigneeInput(false);
+    setShowTransfer(false);
+    setTargetRepoId('');
+    setTransferError('');
     setCommentBody('');
     setCopiedLink(false);
   }, [issue?.id]);
@@ -265,6 +280,24 @@ export function IssueInspector() {
 
   const visibleLabels = issue.labels.filter((l) => !l.name.startsWith('status:'));
   const statusLabels = issue.labels.filter((l) => l.name.startsWith('status:'));
+
+  const handleTransfer = async () => {
+    if (!targetRepoId || isTransferring) return;
+    setIsTransferring(true);
+    setTransferError('');
+    try {
+      const updated = await transferIssue(issue.id, targetRepoId);
+      // Keep the detail visible even if a repository filter excludes its destination.
+      if (useBoardStore.getState().selectedIssueId === issue.id) {
+        useBoardStore.setState({ selectedIssueDetail: { issue: updated, comments } });
+      }
+      await useBoardStore.getState().refreshSnapshot();
+      setShowTransfer(false);
+      pushToast({ kind: 'success', title: 'Issue transferred', message: `${updated.repoFullName} #${updated.number}` });
+    } catch (err) {
+      setTransferError(extractErrorMessage(err, 'Unable to transfer issue'));
+    } finally { setIsTransferring(false); }
+  };
 
   const handleSaveTitle = async () => {
     const trimmed = draftTitle.trim();
@@ -476,9 +509,9 @@ export function IssueInspector() {
         aria-label={`Issue #${issue.number} inspector`}
         style={!isNarrow ? { width: inspectorWidth } : undefined}
         className={[
-          'workspace-glass relative flex h-full shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-sidebar)]',
+          'issue-inspector relative flex h-full shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-sidebar)]',
           isNarrow
-            ? 'fixed inset-y-0 right-0 z-40 w-full max-w-[520px] shadow-2xl'
+            ? 'fixed inset-y-0 right-0 z-40 w-full max-w-[720px] shadow-2xl'
             : '',
         ].join(' ')}
       >
@@ -500,8 +533,8 @@ export function IssueInspector() {
           />
         )}
       {/* Inspector Header */}
-      <header className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4">
-        <div className="flex min-w-0 items-center gap-2 text-[13px]">
+      <header className="flex min-h-[52px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-5 py-2">
+        <div className="flex min-w-0 flex-1 items-center gap-2 text-[13px]">
           <CircleDot
             className={[
               'h-4 w-4 shrink-0',
@@ -531,7 +564,7 @@ export function IssueInspector() {
             onClick={async () => {
               if (!issue.htmlUrl) return;
               try {
-                await navigator.clipboard.writeText(issue.htmlUrl);
+                await navigator.clipboard.writeText(`${issue.htmlUrl.trimEnd()} `);
                 setCopiedLink(true);
                 if (copyTimerRef.current !== null) {
                   window.clearTimeout(copyTimerRef.current);
@@ -563,7 +596,7 @@ export function IssueInspector() {
             ].join(' ')}
           >
             {copiedLink ? <Check className="h-3.5 w-3.5" /> : <Link2 className="h-3.5 w-3.5" />}
-            <span>{copiedLink ? 'Copied' : 'Copy link'}</span>
+
           </button>
 
           <button
@@ -585,7 +618,7 @@ export function IssueInspector() {
             ) : (
               <Pin className="h-3.5 w-3.5" />
             )}
-            <span>{issue.isPinned ? 'Pinned' : 'Pin'}</span>
+
           </button>
 
           {issue.state === 'OPEN' && (
@@ -612,7 +645,7 @@ export function IssueInspector() {
               ) : (
                 <EyeOff className="h-3.5 w-3.5" />
               )}
-              <span>{issue.isHidden ? 'Unhide' : 'Hide'}</span>
+
             </button>
           )}
 
@@ -628,7 +661,7 @@ export function IssueInspector() {
       </header>
 
       {/* Scrollable Inspector Body */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5 sm:px-6">
         {/* Title (Inline Editable) */}
         <section aria-label="Issue title" className="pb-4">
           {isEditingTitle ? (
@@ -673,7 +706,7 @@ export function IssueInspector() {
               className="group flex w-full items-start justify-between gap-2 rounded-md text-left hover:text-[var(--accent-hover)] ui-transition-colors"
               title="Click to edit title"
             >
-              <h2 className="text-[15px] font-semibold leading-snug tracking-[-0.01em] text-[var(--text-primary)] group-hover:text-[var(--text-primary)]">
+              <h2 className="text-[20px] font-semibold leading-snug tracking-[-0.01em] text-[var(--text-primary)] group-hover:text-[var(--text-primary)]">
                 {issue.title}
               </h2>
               <Pencil className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] opacity-0 group-hover:opacity-100 ui-transition-colors" />
@@ -692,8 +725,32 @@ export function IssueInspector() {
           aria-label="Issue properties"
           className="space-y-3 border-t border-[var(--border-subtle)] py-4 text-[13px]"
         >
+          <div className="grid grid-cols-[80px_minmax(0,1fr)] items-start gap-3">
+            <span className="pt-1.5 text-[var(--text-muted)]">Repository</span>
+            <div className="min-w-0">
+              <button type="button" disabled={isTransferring} onClick={() => {
+                setShowTransfer(v => !v);
+                setTransferRepos(snapshot.repositories);
+                void listAvailableRepos().then(setTransferRepos).catch(err => setTransferError(extractErrorMessage(err, 'Unable to load repositories')));
+              }} className="inline-flex max-w-full items-center gap-2 py-1.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)]" title="Transfer to another repository" aria-label="Transfer to another repository">
+                <span className="truncate">{issue.repoFullName}</span><ArrowRightLeft className="h-3.5 w-3.5 shrink-0" />
+              </button>
+              {showTransfer && <div className="mt-2 space-y-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-3">
+                <select aria-label="Destination repository" value={targetRepoId} disabled={isTransferring} onChange={e => setTargetRepoId(e.target.value)} className="h-8 w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2">
+                  <option value="">Choose repository</option>
+                  {transferRepos.filter(r => r.id !== issue.repoId).sort((a,b) => a.fullName.localeCompare(b.fullName)).map(r => <option key={r.id} value={r.id}>{r.fullName}</option>)}
+                </select>
+                {transferError && <p role="alert" className="text-xs text-red-400">{transferError}</p>}
+                <div className="flex justify-end gap-2">
+                  <button type="button" disabled={isTransferring} onClick={() => setShowTransfer(false)} className="px-2 py-1 text-[var(--text-muted)]">Cancel</button>
+                  <button type="button" disabled={!targetRepoId || isTransferring} onClick={() => void handleTransfer()} className="inline-flex items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 py-1.5 text-white disabled:opacity-50">{isTransferring && <Loader2 className="h-3 w-3 animate-spin" />}Transfer</button>
+                </div>
+              </div>}
+            </div>
+          </div>
+
           {/* Status Column */}
-          <div className="grid grid-cols-[100px_1fr] items-center gap-3">
+          <div className="grid grid-cols-[80px_minmax(0,1fr)] items-center gap-3">
             <label htmlFor="inspector-status" className="text-[var(--text-muted)]">
               Status
             </label>
@@ -716,7 +773,7 @@ export function IssueInspector() {
           </div>
 
           {/* Issue State */}
-          <div className="grid grid-cols-[100px_1fr] items-center gap-3">
+          <div className="grid grid-cols-[80px_minmax(0,1fr)] items-center gap-3">
             <span className="text-[var(--text-muted)]">State</span>
             <div
               role="radiogroup"
@@ -755,7 +812,7 @@ export function IssueInspector() {
           </div>
 
           {/* Assignees Editor */}
-          <div className="grid grid-cols-[100px_1fr] items-start gap-3">
+          <div className="grid grid-cols-[80px_minmax(0,1fr)] items-start gap-3">
             <label htmlFor="inspector-assignee-input" className="pt-1.5 text-[var(--text-muted)]">
               Assignees
             </label>
@@ -781,8 +838,9 @@ export function IssueInspector() {
                 </div>
               )}
 
-              <div className="flex items-center gap-1.5">
+              {!showAssigneeInput ? <button type="button" onClick={() => setShowAssigneeInput(true)} className="inline-flex items-center gap-1 py-1 text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"><Plus className="h-3 w-3" />Add assignee</button> : <div className="flex items-center gap-1.5">
                 <input
+                  autoFocus
                   id="inspector-assignee-input"
                   list="workspace-assignees"
                   type="text"
@@ -810,12 +868,12 @@ export function IssueInspector() {
                 >
                   <Plus className="h-3.5 w-3.5" />
                 </button>
-              </div>
+              </div>}
             </div>
           </div>
 
           {/* Labels Editor */}
-          <div className="grid grid-cols-[100px_1fr] items-start gap-3">
+          <div className="grid grid-cols-[80px_minmax(0,1fr)] items-start gap-3">
             <label htmlFor="inspector-label-input" className="pt-1.5 text-[var(--text-muted)]">
               Labels
             </label>
@@ -846,8 +904,9 @@ export function IssueInspector() {
                 </div>
               )}
 
-              <div className="flex items-center gap-1.5">
+              {!showLabelInput ? <button type="button" onClick={() => setShowLabelInput(true)} className="inline-flex items-center gap-1 py-1 text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"><Plus className="h-3 w-3" />Add label</button> : <div className="flex items-center gap-1.5">
                 <input
+                  autoFocus
                   id="inspector-label-input"
                   list="workspace-labels"
                   type="text"
@@ -875,7 +934,7 @@ export function IssueInspector() {
                 >
                   <Plus className="h-3.5 w-3.5" />
                 </button>
-              </div>
+              </div>}
             </div>
           </div>
         </section>
@@ -934,7 +993,7 @@ export function IssueInspector() {
               <MarkdownContent content={issue.body} />
             ) : (
               <p className="text-[13px] text-[var(--text-muted)]">
-                No description provided. Switch to Edit to add context or a checklist.
+                No description.
               </p>
             )
           ) : (
@@ -947,10 +1006,11 @@ export function IssueInspector() {
                 className="hidden"
                 aria-label="Attach image to description"
               />
-              <textarea
+              <MarkdownTextarea
                 ref={bodyTextareaRef}
+                repoFullName={issue.repoFullName}
                 value={draftBody}
-                onChange={(e) => setDraftBody(e.target.value)}
+                onValueChange={setDraftBody}
                 onPaste={(e) => handleTextareaPaste(e, 'body')}
                 onDragOver={(e) => {
                   e.preventDefault();
@@ -1165,7 +1225,7 @@ export function IssueInspector() {
       {/* Comment Composer Footer */}
       <form
         onSubmit={(e) => void handleSubmitComment(e)}
-        className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3"
+        className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-5 py-3"
       >
         <input
           ref={commentFileInputRef}
@@ -1175,10 +1235,11 @@ export function IssueInspector() {
           className="hidden"
           aria-label="Attach image to comment"
         />
-        <textarea
+        <MarkdownTextarea
           ref={commentTextareaRef}
+          repoFullName={issue.repoFullName}
           value={commentBody}
-          onChange={(e) => setCommentBody(e.target.value)}
+          onValueChange={setCommentBody}
           onPaste={(e) => handleTextareaPaste(e, 'comment')}
           onDragOver={(e) => {
             e.preventDefault();
@@ -1193,7 +1254,7 @@ export function IssueInspector() {
             }
           }}
           rows={2}
-          placeholder="Write a comment, or paste / drop an image... (Ctrl+Enter)"
+          placeholder="Write a comment?"
           aria-label="New comment"
           className={[
             'w-full resize-none rounded-md border bg-[var(--bg-surface)] px-2.5 py-2 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none ui-transition-colors',

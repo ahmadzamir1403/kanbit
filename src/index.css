@@ -7,6 +7,7 @@
   /* Surface elevation steps (obsidian / charcoal workspace) */
   --bg-canvas: #0b0d10;
   --bg-sidebar: #0e1116;
+  --bg-inspector: #0e1116;
   --bg-surface: #13171e;
   --bg-surface-elevated: #181d26;
   --bg-surface-hover: #1e2531;
@@ -51,6 +52,7 @@
 [data-theme='cyberpunk'] {
   --bg-canvas: #070812;
   --bg-sidebar: #0d1021;
+  --bg-inspector: #0d1021;
   --bg-surface: #131730;
   --bg-surface-elevated: #191f3d;
   --bg-surface-hover: #212950;
@@ -82,6 +84,7 @@
 [data-theme='nature'] {
   --bg-canvas: #09120e;
   --bg-sidebar: #101c16;
+  --bg-inspector: #101c16;
   --bg-surface: #15251d;
   --bg-surface-elevated: #1c3026;
   --bg-surface-hover: #233c30;
@@ -327,3 +330,29 @@
     scroll-behavior: auto !important;
   }
 }
+
+/* An opaque reading surface keeps the board from showing through long issues. */
+.issue-inspector {
+  background: var(--bg-inspector);
+  backdrop-filter: none;
+}
+.issue-inspector .gh-markdown {
+  max-width: 72ch;
+  font-size: 13px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.issue-inspector .gh-markdown h1 { font-size: 1.45em; }
+.issue-inspector .gh-markdown h2 { font-size: 1.25em; }
+.issue-inspector .gh-markdown h3 { font-size: 1.05em; }
+.issue-inspector .gh-markdown h1,
+.issue-inspector .gh-markdown h2,
+.issue-inspector .gh-markdown h3 { margin-top: 1.6em; margin-bottom: .5em; }
+.issue-inspector .gh-markdown > :first-child { margin-top: 0; }
+.issue-inspector .gh-markdown > :last-child { margin-bottom: 0; }
+.issue-inspector .gh-markdown .contains-task-list { list-style: none; padding-left: 0; }
+.issue-inspector .gh-markdown .task-list-item { padding-left: 1.5rem; position: relative; }
+.issue-inspector .gh-markdown .task-list-item input { position: absolute; left: 0; top: .35em; }
+.issue-inspector .gh-markdown table { display: block; overflow-x: auto; border-collapse: collapse; }
+.issue-inspector .gh-markdown th,
+.issue-inspector .gh-markdown td { padding: .45rem .7rem; border: 1px solid var(--border-default); }

@@ -1,3 +1,4 @@
+import { MarkdownTextarea } from './MarkdownTextarea';
 import {
   useEffect,
   useMemo,
@@ -405,11 +406,12 @@ export function CreateIssueModal() {
                     className="hidden"
                     aria-label="Attach image to new issue"
                   />
-                  <textarea
+                  <MarkdownTextarea
                     ref={bodyTextareaRef}
+                    repoFullName={availableRepos.find(r => r.id === repoId)?.fullName}
                     id="create-issue-body"
                     value={body}
-                    onChange={(e) => setBody(e.target.value)}
+                    onValueChange={setBody}
                     onPaste={handleBodyPaste}
                     onDragOver={(e) => {
                       e.preventDefault();

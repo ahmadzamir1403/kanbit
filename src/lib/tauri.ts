@@ -789,3 +789,27 @@ export async function onExternalDragCompleted(
   }
   return () => {};
 }
+
+export async function listRepoCollaborators(repoFullName: string): Promise<import('./types').UserRef[]> {
+  if (isTauriRuntime()) return invoke('list_repo_collaborators', { repoFullName });
+  const logins = new Set<string>();
+  for (const issue of mockSnapshot.issues.filter(i => i.repoFullName === repoFullName)) {
+    if (issue.authorLogin) logins.add(issue.authorLogin);
+    issue.assignees.forEach(a => logins.add(a.login));
+  }
+  return [...logins].sort().map(login => ({ login }));
+}
+
+export async function transferIssue(issueId: string, targetRepoId: string): Promise<Issue> {
+  if (isTauriRuntime()) return invoke('transfer_issue', { issueId, targetRepoId });
+  const issue = mockSnapshot.issues.find(i => i.id === issueId);
+  const repo = mockSnapshot.repositories.find(r => r.id === targetRepoId);
+  if (!issue || !repo) throw new Error('Issue or repository not found');
+  if (issue.repoId === targetRepoId) throw new Error('Choose another repository');
+  const number = Math.max(0, ...mockSnapshot.issues.filter(i => i.repoId === targetRepoId).map(i => i.number)) + 1;
+  Object.assign(issue, { repoId: repo.id, repoFullName: repo.fullName, number,
+    htmlUrl: `https://github.com/${repo.fullName}/issues/${number}`, updatedAt: new Date().toISOString() });
+  recomputeRepoCounts();
+  emitMockBoardUpdated();
+  return { ...issue };
+}

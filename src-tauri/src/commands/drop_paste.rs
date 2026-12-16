@@ -1308,7 +1308,9 @@ mod win32 {
             });
         }
 
-        let utf16: Vec<u16> = url.encode_utf16().collect();
+        // Leave the caret after a separator so the next drop or typed text
+        // cannot become part of the issue URL.
+        let utf16: Vec<u16> = url.encode_utf16().chain(std::iter::once(b' ' as u16)).collect();
         let mut key_inputs = Vec::with_capacity(utf16.len() * 2);
         for code_unit in utf16 {
             key_inputs.push(INPUT {

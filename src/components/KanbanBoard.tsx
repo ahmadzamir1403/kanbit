@@ -121,7 +121,7 @@ export function KanbanBoard() {
 
       if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
         try {
-          await navigator.clipboard.writeText(evt.url);
+          await navigator.clipboard.writeText(`${evt.url.trimEnd()} `);
           pushToast({
             kind: 'info',
             title: `Copied #${evt.issueNumber} link`,

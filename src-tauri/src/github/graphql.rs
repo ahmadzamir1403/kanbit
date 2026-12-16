@@ -71,6 +71,25 @@ impl GitHubClient {
             .ok_or_else(|| AppError::GraphQL("GraphQL response contained no data".to_string()))
     }
 
+    pub async fn transfer_issue(
+        &self,
+        token: &str,
+        issue_id: &str,
+        repository_id: &str,
+    ) -> AppResult<Value> {
+        self.execute_graphql(token, r#"
+            mutation TransferIssue($issue: ID!, $repo: ID!) {
+                transferIssue(input: {issueId: $issue, repositoryId: $repo}) {
+                    issue {
+                        id number url updatedAt
+                        labels(first: 100) { nodes { name color } }
+                        assignees(first: 100) { nodes { login avatarUrl } }
+                    }
+                }
+            }
+        "#, json!({"issue": issue_id, "repo": repository_id})).await
+    }
+
     /// Lists GitHub Projects v2 accessible to the authenticated viewer (user + org projects).
     pub async fn fetch_viewer_projects(&self, token: &str) -> AppResult<Vec<ProjectV2Summary>> {
         const QUERY: &str = r#"

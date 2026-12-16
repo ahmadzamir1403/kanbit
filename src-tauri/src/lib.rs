@@ -76,6 +76,8 @@ pub fn run() {
             commands::issues::mark_issue_comments_read,
             commands::issues::create_issue,
             commands::issues::update_issue,
+            commands::issues::transfer_issue,
+            commands::issues::list_repo_collaborators,
             commands::issues::add_issue_comment,
             commands::issues::proxy_github_image,
             commands::issues::upload_issue_image,

@@ -144,7 +144,7 @@ export const IssueRow = memo(function IssueRow({
     event.stopPropagation();
     if (isOverlay || !issue.htmlUrl) return;
     try {
-      await navigator.clipboard.writeText(issue.htmlUrl);
+      await navigator.clipboard.writeText(`${issue.htmlUrl.trimEnd()} `);
       setCopiedLink(true);
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
