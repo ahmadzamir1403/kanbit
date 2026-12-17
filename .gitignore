@@ -21,6 +21,7 @@ blob-report/
 # Environment & secrets
 .env
 .env.*
+*.key
 
 # Logs & OS artifacts
 *.log

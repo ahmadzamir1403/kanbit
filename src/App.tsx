@@ -8,6 +8,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { Sidebar } from './components/Sidebar';
 import { ToastStack } from './components/ToastStack';
 import { TopBar } from './components/TopBar';
+import { UpdateNotice } from './components/UpdateNotice';
 import { WorkspaceDndProvider } from './components/WorkspaceDnd';
 import { resolveBackgroundUrl } from './lib/appearance';
 import { isTauriRuntime, openExternalUrl } from './lib/tauri';
@@ -266,6 +267,7 @@ export function App() {
       <SettingsModal />
       <CommandPalette />
       <ToastStack />
+      <UpdateNotice />
       <WorkflowRuntime />
     </div>
   );

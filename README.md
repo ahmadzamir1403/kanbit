@@ -8,12 +8,18 @@ No coding tools or zip files needed:
 
 1. Open the [latest release page](https://github.com/ahmadzamir1403/kanbit/releases/latest).
 2. Under **Assets**, download the installer for your OS:
-   - **Windows:** **`Kanbit_0.6.0_x64-setup.exe`** *(recommended — adds Start Menu & Desktop shortcuts automatically)*, or **`Kanbit-windows-x64.exe`** for a single-file portable app.
-   - **macOS (Apple Silicon & Intel):** **`Kanbit_0.6.0_universal.dmg`** (drag `Kanbit.app` into **Applications**).
+   - **Windows:** **`Kanbit_0.6.1_x64-setup.exe`** *(recommended — adds Start Menu & Desktop shortcuts automatically)*, or **`Kanbit-windows-x64.exe`** for a single-file portable app.
+   - **macOS (Apple Silicon & Intel):** **`Kanbit_0.6.1_universal.dmg`** (drag `Kanbit.app` into **Applications**).
 3. Double-click to install and launch.
    - *Windows SmartScreen ("Windows protected your PC"):* click **More info**, then **Run anyway**.
    - *macOS Gatekeeper (first launch):* open Terminal once and run `xattr -cr /Applications/Kanbit.app`, or go to **System Settings → Privacy & Security → Open Anyway**.
 4. Click the **gear icon** (top-right) to sign in to your GitHub account.
+
+### Automatic updates
+
+Installed Windows and macOS builds (v0.6.1 and newer) check GitHub Releases automatically and offer a one-click **Update & restart** prompt. Users on v0.6.0 or earlier need to install v0.6.1 once; after that, future releases update inside the app.
+
+The portable `Kanbit-windows-x64.exe` does not self-update. To receive automatic updates, install Kanbit with the setup exe, or replace the portable exe manually when a new release is published.
 
 ## Features
 
@@ -26,6 +32,7 @@ No coding tools or zip files needed:
 - **Right-hand issue inspector:** Edit titles and Markdown descriptions inline, switch status columns, update labels and assignees, review sub-issues and linked PRs, and post comments.
 - **Command palette (`Ctrl+K`):** Jump directly to any issue, filter by repository, switch themes, toggle display modes, or create a new issue from the keyboard.
 - **Interactive product walkthrough:** Click **Demo** in the sidebar or append `?mode=showcase` to open the choreographed Stageshow walkthrough.
+- **Automatic in-app updates:** Installed builds check GitHub Releases for newer versions and install them through a one-click **Update & restart** prompt, without visiting GitHub or manually downloading an installer.
 
 ## Tech Stack
 
@@ -63,6 +70,15 @@ To build a release binary:
 ```bash
 npm run tauri build
 ```
+
+Release builds sign Tauri updater artifacts, so maintainers must provide the updater private key first:
+
+```powershell
+$env:TAURI_SIGNING_PRIVATE_KEY = "C:\Users\<you>\.tauri\kanbit-updater.key"
+npm run tauri build
+```
+
+The key is stored in the repository's `TAURI_SIGNING_PRIVATE_KEY` GitHub Actions secret and is never committed. `npm run tauri dev` and the browser preview do not require it.
 
 ## Authentication
 
