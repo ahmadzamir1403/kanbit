@@ -181,6 +181,28 @@ pub struct SubIssueRef {
     pub html_url: Option<String>,
 }
 
+/// Explicit GitHub issue blocking relationship reference.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueDependencyRef {
+    pub id: String,
+    pub repo_full_name: String,
+    pub number: i64,
+    pub title: String,
+    pub state: IssueState,
+    pub html_url: String,
+}
+
+/// Explicit GitHub `blocking` / `blocked_by` relationships for an issue.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueDependencies {
+    #[serde(default)]
+    pub blocks: Vec<IssueDependencyRef>,
+    #[serde(default)]
+    pub blocked_by: Vec<IssueDependencyRef>,
+}
+
 /// Cached GitHub Issue presented on the Kanban board.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -200,6 +222,8 @@ pub struct Issue {
     pub labels: Vec<IssueLabel>,
     pub linked_prs: Vec<LinkedPr>,
     pub sub_issues: Vec<SubIssueRef>,
+    #[serde(default)]
+    pub dependencies: IssueDependencies,
     pub html_url: String,
     pub created_at: String,
     pub updated_at: String,
@@ -293,6 +317,19 @@ pub struct SyncStatusEvent {
     pub rate_limit_total: Option<u32>,
 }
 
+/// Per-repository sync progress/failure event emitted on `sync:repo`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoSyncProgressEvent {
+    pub repo_id: Option<String>,
+    pub repo_full_name: Option<String>,
+    pub state: String,
+    pub error: Option<String>,
+    pub completed: usize,
+    pub total: usize,
+    pub issues_count: Option<usize>,
+}
+
 /// User-configured sync settings persisted in `app_settings`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -329,6 +366,7 @@ pub struct SyncReport {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BoardSnapshot {
+    pub recent_comments: std::collections::HashMap<String, Vec<IssueComment>>,
     pub repositories: Vec<Repository>,
     pub projects: Vec<ProjectV2Summary>,
     pub columns: Vec<BoardColumn>,
@@ -375,6 +413,8 @@ pub struct IssuePatch {
 pub struct OutboxFailedEvent {
     pub outbox_id: i64,
     pub action_type: String,
+    #[serde(default)]
+    pub issue_id: Option<String>,
     pub error: String,
     pub rolled_back: bool,
 }

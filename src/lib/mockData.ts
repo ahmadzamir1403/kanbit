@@ -194,6 +194,36 @@ export const MOCK_ISSUES: Issue[] = [
     createdAt: daysAgo(4),
     updatedAt: minsAgo(14),
     isPinned: true,
+    commentsCount: 2,
+    dependencies: {
+      blocks: [
+        {
+          id: 'iss-409',
+          repoFullName: 'Utopiaspace/sales-module',
+          number: 409,
+          title: 'Support multi-currency tax rounding on enterprise quotes',
+          state: 'OPEN',
+          htmlUrl: 'https://github.com/Utopiaspace/sales-module/issues/409',
+        },
+        {
+          id: 'iss-405',
+          repoFullName: 'Utopiaspace/sales-module',
+          number: 405,
+          title: 'Migrate seat usage aggregation to incremental hourly rollups',
+          state: 'OPEN',
+          htmlUrl: 'https://github.com/Utopiaspace/sales-module/issues/405',
+        },
+        {
+          id: 'iss-398',
+          repoFullName: 'Utopiaspace/sales-module',
+          number: 398,
+          title: 'Audit webhook signature header verification for v2 payloads',
+          state: 'OPEN',
+          htmlUrl: 'https://github.com/Utopiaspace/sales-module/issues/398',
+        },
+      ],
+      blockedBy: [],
+    },
   },
   {
     id: 'iss-409',
@@ -224,6 +254,19 @@ export const MOCK_ISSUES: Issue[] = [
     createdAt: daysAgo(6),
     updatedAt: hoursAgo(3),
     isPinned: false,
+    dependencies: {
+      blocks: [],
+      blockedBy: [
+        {
+          id: 'iss-412',
+          repoFullName: 'Utopiaspace/sales-module',
+          number: 412,
+          title: 'Fix webhook retry backoff on Stripe invoice bursts',
+          state: 'OPEN',
+          htmlUrl: 'https://github.com/Utopiaspace/sales-module/issues/412',
+        },
+      ],
+    },
   },
   {
     id: 'iss-405',
@@ -272,8 +315,22 @@ export const MOCK_ISSUES: Issue[] = [
     ],
     htmlUrl: 'https://github.com/Utopiaspace/sales-module/issues/405',
     createdAt: daysAgo(8),
-    updatedAt: minsAgo(42),
+    updatedAt: daysAgo(4),
     isPinned: false,
+    commentsCount: 1,
+    dependencies: {
+      blocks: [],
+      blockedBy: [
+        {
+          id: 'iss-412',
+          repoFullName: 'Utopiaspace/sales-module',
+          number: 412,
+          title: 'Fix webhook retry backoff on Stripe invoice bursts',
+          state: 'OPEN',
+          htmlUrl: 'https://github.com/Utopiaspace/sales-module/issues/412',
+        },
+      ],
+    },
   },
   {
     id: 'iss-398',
@@ -307,6 +364,36 @@ export const MOCK_ISSUES: Issue[] = [
     createdAt: daysAgo(10),
     updatedAt: hoursAgo(1),
     isPinned: false,
+    dependencies: {
+      blocks: [
+        {
+          id: 'iss-ext-901',
+          repoFullName: 'Utopiaspace/partner-portal',
+          number: 901,
+          title: 'Enable v2 webhook signature enforcement for external partners',
+          state: 'OPEN',
+          htmlUrl: 'https://github.com/Utopiaspace/partner-portal/issues/901',
+        },
+      ],
+      blockedBy: [
+        {
+          id: 'iss-412',
+          repoFullName: 'Utopiaspace/sales-module',
+          number: 412,
+          title: 'Fix webhook retry backoff on Stripe invoice bursts',
+          state: 'OPEN',
+          htmlUrl: 'https://github.com/Utopiaspace/sales-module/issues/412',
+        },
+        {
+          id: 'iss-214',
+          repoFullName: 'Utopiaspace/ops-development',
+          number: 214,
+          title: 'Rotate staging TLS wildcard certificates via ACME DNS-01',
+          state: 'OPEN',
+          htmlUrl: 'https://github.com/Utopiaspace/ops-development/issues/214',
+        },
+      ],
+    },
   },
   {
     id: 'iss-218',
@@ -386,6 +473,20 @@ export const MOCK_ISSUES: Issue[] = [
     createdAt: daysAgo(9),
     updatedAt: minsAgo(28),
     isPinned: true,
+    commentsCount: 1,
+    dependencies: {
+      blocks: [
+        {
+          id: 'iss-398',
+          repoFullName: 'Utopiaspace/sales-module',
+          number: 398,
+          title: 'Audit webhook signature header verification for v2 payloads',
+          state: 'OPEN',
+          htmlUrl: 'https://github.com/Utopiaspace/sales-module/issues/398',
+        },
+      ],
+      blockedBy: [],
+    },
   },
   {
     id: 'iss-209',
@@ -527,6 +628,9 @@ export const MOCK_ISSUES: Issue[] = [
     createdAt: daysAgo(4),
     updatedAt: minsAgo(19),
     isPinned: false,
+    commentsCount: 1,
+    newCommentsCount: 1,
+    hasNewComments: true,
   },
   {
     id: 'iss-115',
@@ -800,10 +904,61 @@ export const MOCK_SYNC_STATUS: SyncStatusEvent = {
 };
 
 export function createInitialMockSnapshot(): BoardSnapshot {
+  const stressCount =
+    typeof window !== 'undefined'
+      ? Math.min(2000, Math.max(0, Number(new URLSearchParams(window.location.search).get('stress') ?? 0) || 0))
+      : 0;
+
+  const baseIssues: Issue[] = MOCK_ISSUES.map((i) => ({
+    ...i,
+    assignees: i.assignees.map((a) => ({ ...a })),
+    labels: i.labels.map((l) => ({ ...l })),
+    linkedPrs: i.linkedPrs.map((p) => ({ ...p })),
+    subIssues: i.subIssues.map((s) => ({ ...s })),
+    dependencies: i.dependencies
+      ? {
+          blocks: i.dependencies.blocks.map((d) => ({ ...d })),
+          blockedBy: i.dependencies.blockedBy.map((d) => ({ ...d })),
+        }
+      : { blocks: [], blockedBy: [] },
+  }));
+
+  if (stressCount > 0) {
+    const visibleRepos = MOCK_REPOSITORIES.filter((r) => !r.isHidden);
+    const colIds = MOCK_COLUMNS.map((c) => c.id);
+    for (let idx = 0; idx < stressCount; idx++) {
+      const repo = visibleRepos[idx % visibleRepos.length];
+      const colId = colIds[idx % colIds.length];
+      const num = 1000 + idx;
+      baseIssues.push({
+        id: `iss-stress-${num}`,
+        repoId: repo.id,
+        repoFullName: repo.fullName,
+        number: num,
+        title: `Stress test task #${num} across ${repo.name} workspace`,
+        body: `Benchmark issue #${num} for large-board virtualization verification.`,
+        state: 'OPEN',
+        columnId: colId,
+        projectItemId: null,
+        parentIssueId: null,
+        authorLogin: 'mchen',
+        assignees: idx % 3 === 0 ? [{ login: 'mchen' }] : [],
+        labels: [{ name: idx % 2 === 0 ? 'performance' : 'bug', color: idx % 2 === 0 ? 'fbca04' : 'd73a4a' }],
+        linkedPrs: [],
+        subIssues: [],
+        dependencies: { blocks: [], blockedBy: [] },
+        htmlUrl: `https://github.com/${repo.fullName}/issues/${num}`,
+        createdAt: daysAgo((idx % 14) + 1),
+        updatedAt: minsAgo((idx % 500) + 1),
+        isPinned: false,
+      });
+    }
+  }
+
   const hiddenIds = new Set(
     MOCK_REPOSITORIES.filter((r) => r.isHidden).map((r) => r.id),
   );
-  const visibleOpenIssues = MOCK_ISSUES.filter(
+  const visibleOpenIssues = baseIssues.filter(
     (i) => i.state === 'OPEN' && !hiddenIds.has(i.repoId),
   );
   const currentUserLower = MOCK_CURRENT_USER.toLowerCase();
@@ -811,13 +966,7 @@ export function createInitialMockSnapshot(): BoardSnapshot {
 
   return {
     columns: MOCK_COLUMNS.map((c) => ({ ...c })),
-    issues: MOCK_ISSUES.map((i) => ({
-      ...i,
-      assignees: i.assignees.map((a) => ({ ...a })),
-      labels: i.labels.map((l) => ({ ...l })),
-      linkedPrs: i.linkedPrs.map((p) => ({ ...p })),
-      subIssues: i.subIssues.map((s) => ({ ...s })),
-    })),
+    issues: baseIssues,
     repositories: MOCK_REPOSITORIES.map((r) => ({ ...r })),
     projects: MOCK_PROJECTS.map((p) => ({ ...p })),
     pinnedIssueIds: MOCK_ISSUES.filter((i) => i.isPinned && i.state === 'OPEN').map(

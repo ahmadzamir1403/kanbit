@@ -51,7 +51,7 @@ impl StatusBackend for ProjectsV2Backend {
         Ok(columns)
     }
 
-    async fn fetch_items(&self, cursor: Option<&str>) -> Result<SyncBatch, SyncError> {
+    async fn fetch_items(&self, cursor: Option<&str>, _app: Option<&tauri::AppHandle>) -> Result<SyncBatch, SyncError> {
         let mut all_repos = Vec::new();
         let mut all_issues = Vec::new();
         let mut page_after: Option<String> = None;

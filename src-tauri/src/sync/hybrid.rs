@@ -42,9 +42,9 @@ impl StatusBackend for HybridBackend {
         }
     }
 
-    async fn fetch_items(&self, cursor: Option<&str>) -> Result<SyncBatch, SyncError> {
-        let project_batch = self.projects.fetch_items(cursor).await?;
-        let label_batch = self.labels.fetch_items(None).await?;
+    async fn fetch_items(&self, cursor: Option<&str>, app: Option<&tauri::AppHandle>) -> Result<SyncBatch, SyncError> {
+        let project_batch = self.projects.fetch_items(cursor, app).await?;
+        let label_batch = self.labels.fetch_items(None, app).await?;
 
         // Merge issues by GitHub node_id, letting Project v2 status & project_item_id take precedence.
         let mut by_id: HashMap<String, Issue> = HashMap::new();

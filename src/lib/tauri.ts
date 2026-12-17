@@ -22,6 +22,7 @@ import type {
   OutboxFailedEvent,
   ProjectV2Summary,
   QuickView,
+  RepoSyncProgressEvent,
   Repository,
   SyncConfig,
   SyncReport,
@@ -45,6 +46,7 @@ const mockComments: Record<string, IssueComment[]> = Object.fromEntries(
 );
 
 const mockSyncListeners = new Set<(event: SyncStatusEvent) => void>();
+const mockRepoSyncListeners = new Set<(event: RepoSyncProgressEvent) => void>();
 const mockBoardListeners = new Set<() => void>();
 const mockOutboxListeners = new Set<(event: OutboxFailedEvent) => void>();
 const mockOutboxCompletedListeners = new Set<(event: OutboxCompletedEvent) => void>();
@@ -53,6 +55,10 @@ let mockOutboxSeq = 100;
 function emitMockSyncStatus(status: SyncStatusEvent) {
   mockSnapshot.syncStatus = { ...status };
   mockSyncListeners.forEach((fn) => fn(mockSnapshot.syncStatus));
+}
+
+function emitMockRepoSyncProgress(event: RepoSyncProgressEvent) {
+  mockRepoSyncListeners.forEach((fn) => fn(event));
 }
 
 function emitMockBoardUpdated() {
@@ -186,6 +192,12 @@ function cloneSnapshot(filter: BoardFilter): BoardSnapshot {
       labels: i.labels.map((l) => ({ ...l })),
       linkedPrs: i.linkedPrs.map((p) => ({ ...p })),
       subIssues: i.subIssues.map((s) => ({ ...s })),
+      dependencies: i.dependencies
+        ? {
+            blocks: i.dependencies.blocks.map((d) => ({ ...d })),
+            blockedBy: i.dependencies.blockedBy.map((d) => ({ ...d })),
+          }
+        : { blocks: [], blockedBy: [] },
     })),
     repositories: mockSnapshot.repositories.map((r) => ({ ...r })),
     projects: mockSnapshot.projects.map((p) => ({ ...p })),
@@ -298,6 +310,12 @@ export async function getIssueDetail(issueId: string): Promise<IssueDetail> {
       labels: issue.labels.map((l) => ({ ...l })),
       linkedPrs: issue.linkedPrs.map((p) => ({ ...p })),
       subIssues: issue.subIssues.map((s) => ({ ...s })),
+      dependencies: issue.dependencies
+        ? {
+            blocks: issue.dependencies.blocks.map((d) => ({ ...d })),
+            blockedBy: issue.dependencies.blockedBy.map((d) => ({ ...d })),
+          }
+        : { blocks: [], blockedBy: [] },
     },
     comments: (mockComments[issueId] ?? []).map((c) => ({ ...c })),
   };
@@ -610,19 +628,42 @@ export async function triggerManualSync(): Promise<SyncReport> {
   if (isTauriRuntime()) {
     return invoke<SyncReport>('trigger_manual_sync');
   }
+  const activeRepos = mockSnapshot.repositories.filter((r) => !r.isHidden);
   emitMockSyncStatus({
     ...mockSnapshot.syncStatus,
     state: 'syncing',
     message: 'Syncing repositories and project items',
   });
-  await new Promise((resolve) => setTimeout(resolve, 350));
+  emitMockRepoSyncProgress({
+    repoId: null,
+    repoFullName: null,
+    state: 'started',
+    error: null,
+    completed: 0,
+    total: activeRepos.length,
+    issuesCount: null,
+  });
   const syncedAt = new Date().toISOString();
+  for (let idx = 0; idx < activeRepos.length; idx++) {
+    const repo = activeRepos[idx];
+    await new Promise((resolve) => setTimeout(resolve, 75));
+    mockSnapshot.repositories = mockSnapshot.repositories.map((r) =>
+      r.id === repo.id ? { ...r, lastSyncedAt: syncedAt } : r,
+    );
+    emitMockRepoSyncProgress({
+      repoId: repo.id,
+      repoFullName: repo.fullName,
+      state: 'done',
+      error: null,
+      completed: idx + 1,
+      total: activeRepos.length,
+      issuesCount: repo.openIssueCount,
+    });
+    emitMockBoardUpdated();
+  }
   const remaining = Math.max(
     1,
     (mockSnapshot.syncStatus.rateLimitRemaining ?? 4842) - 2,
-  );
-  mockSnapshot.repositories = mockSnapshot.repositories.map((repo) =>
-    repo.isHidden ? repo : { ...repo, lastSyncedAt: syncedAt },
   );
   emitMockSyncStatus({
     state: 'idle',
@@ -633,7 +674,7 @@ export async function triggerManualSync(): Promise<SyncReport> {
   });
   emitMockBoardUpdated();
   return {
-    reposSynced: mockSnapshot.repositories.filter((r) => !r.isHidden).length,
+    reposSynced: activeRepos.length,
     issuesUpdated: 0,
     outboxProcessed: 0,
     rateLimitRemaining: remaining,
@@ -730,6 +771,18 @@ export async function onSyncStatus(
   };
 }
 
+export async function onRepoSyncProgress(
+  handler: (event: RepoSyncProgressEvent) => void,
+): Promise<() => void> {
+  if (isTauriRuntime()) {
+    return listen<RepoSyncProgressEvent>('sync:repo', (event) => handler(event.payload));
+  }
+  mockRepoSyncListeners.add(handler);
+  return () => {
+    mockRepoSyncListeners.delete(handler);
+  };
+}
+
 export async function onBoardUpdated(handler: () => void): Promise<() => void> {
   if (isTauriRuntime()) {
     return listen('board:updated', () => handler());
@@ -802,13 +855,83 @@ export async function listRepoCollaborators(repoFullName: string): Promise<impor
 
 export async function transferIssue(issueId: string, targetRepoId: string): Promise<Issue> {
   if (isTauriRuntime()) return invoke('transfer_issue', { issueId, targetRepoId });
-  const issue = mockSnapshot.issues.find(i => i.id === issueId);
-  const repo = mockSnapshot.repositories.find(r => r.id === targetRepoId);
+  const issue = mockSnapshot.issues.find((i) => i.id === issueId);
+  const repo = mockSnapshot.repositories.find((r) => r.id === targetRepoId);
   if (!issue || !repo) throw new Error('Issue or repository not found');
   if (issue.repoId === targetRepoId) throw new Error('Choose another repository');
-  const number = Math.max(0, ...mockSnapshot.issues.filter(i => i.repoId === targetRepoId).map(i => i.number)) + 1;
-  Object.assign(issue, { repoId: repo.id, repoFullName: repo.fullName, number,
-    htmlUrl: `https://github.com/${repo.fullName}/issues/${number}`, updatedAt: new Date().toISOString() });
+
+  const sourceOwner = issue.repoFullName.split('/')[0]?.toLowerCase() ?? '';
+  const targetOwner = repo.owner.toLowerCase();
+  const number =
+    Math.max(
+      0,
+      ...mockSnapshot.issues.filter((i) => i.repoId === targetRepoId).map((i) => i.number),
+    ) + 1;
+  const nowIso = new Date().toISOString();
+
+  // Cross-owner move: GitHub's native transfer only works within one owner/org.
+  // Create a copy in the destination repo, link it from the original, and close the original.
+  if (sourceOwner !== targetOwner) {
+    const newId = `iss-moved-${Date.now()}-${number}`;
+    const moved: Issue = {
+      ...issue,
+      id: newId,
+      repoId: repo.id,
+      repoFullName: repo.fullName,
+      number,
+      state: 'OPEN',
+      body: issue.body
+        ? `${issue.body}\n\n---\n_Moved from ${issue.repoFullName}#${issue.number} (${issue.htmlUrl})_`
+        : `_Moved from ${issue.repoFullName}#${issue.number} (${issue.htmlUrl})_`,
+      htmlUrl: `https://github.com/${repo.fullName}/issues/${number}`,
+      projectItemId: null,
+      parentIssueId: null,
+      commentsCount: 0,
+      newCommentsCount: 0,
+      hasNewComments: false,
+      linkedPrs: [],
+      subIssues: [],
+      dependencies: { blocks: [], blockedBy: [] },
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      isPinned: issue.isPinned,
+    };
+
+    // Close the original issue in the source repo and clear its local pin/hide state.
+    const wasPinned = issue.isPinned;
+    issue.state = 'CLOSED';
+    issue.isPinned = false;
+    issue.updatedAt = nowIso;
+    issue.commentsCount = (issue.commentsCount ?? 0) + 1;
+    mockComments[issueId] = [
+      ...(mockComments[issueId] ?? []),
+      {
+        id: `cmt-transfer-${Date.now()}`,
+        authorLogin: mockSnapshot.currentUser ?? 'mchen',
+        authorAvatarUrl: null,
+        body: `Transferred to ${repo.fullName}#${number} (${moved.htmlUrl})`,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ];
+    if (wasPinned) {
+      mockSnapshot.pinnedIssueIds = mockSnapshot.pinnedIssueIds.map((id) =>
+        id === issueId ? newId : id,
+      );
+    }
+    mockSnapshot.issues = [moved, ...mockSnapshot.issues];
+    recomputeRepoCounts();
+    emitMockBoardUpdated();
+    return { ...moved };
+  }
+
+  Object.assign(issue, {
+    repoId: repo.id,
+    repoFullName: repo.fullName,
+    number,
+    htmlUrl: `https://github.com/${repo.fullName}/issues/${number}`,
+    updatedAt: nowIso,
+  });
   recomputeRepoCounts();
   emitMockBoardUpdated();
   return { ...issue };

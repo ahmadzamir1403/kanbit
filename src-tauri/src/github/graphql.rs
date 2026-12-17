@@ -5,8 +5,8 @@ use serde_json::{json, Value};
 use crate::error::{AppError, AppResult};
 use crate::github::{GitHubClient, GITHUB_GRAPHQL_URL};
 use crate::models::{
-    BoardColumn, Issue, IssueLabel, IssueState, LinkedPr, ProjectV2Summary, Repository,
-    SubIssueRef, UserRef,
+    BoardColumn, Issue, IssueComment, IssueDependencies, IssueDependencyRef, IssueLabel,
+    IssueState, LinkedPr, ProjectV2Summary, Repository, SubIssueRef, UserRef,
 };
 use crate::sync::labels::column_name_to_status_label;
 
@@ -82,7 +82,7 @@ impl GitHubClient {
                 transferIssue(input: {issueId: $issue, repositoryId: $repo}) {
                     issue {
                         id number url updatedAt
-                        labels(first: 100) { nodes { name color } }
+                        labels(first: 100) { nodes { name color description } }
                         assignees(first: 100) { nodes { login avatarUrl } }
                     }
                 }
@@ -294,6 +294,30 @@ impl GitHubClient {
                               url
                             }
                           }
+                          blockedBy(first: 25) {
+                            nodes {
+                              id
+                              number
+                              title
+                              state
+                              url
+                              repository {
+                                nameWithOwner
+                              }
+                            }
+                          }
+                          blocking(first: 25) {
+                            nodes {
+                              id
+                              number
+                              title
+                              state
+                              url
+                              repository {
+                                nameWithOwner
+                              }
+                            }
+                          }
                         }
                       }
                     }
@@ -442,6 +466,11 @@ impl GitHubClient {
                     max_updated_at = Some(effective_ts.to_string());
                 }
 
+                let dependencies = IssueDependencies {
+                    blocks: parse_dependency_nodes(&content["blocking"]["nodes"]),
+                    blocked_by: parse_dependency_nodes(&content["blockedBy"]["nodes"]),
+                };
+
                 issues.push(Issue {
                     id: issue_id.to_string(),
                     repo_id: repo_id.to_string(),
@@ -458,6 +487,7 @@ impl GitHubClient {
                     labels,
                     linked_prs,
                     sub_issues: Vec::new(),
+                    dependencies,
                     html_url: content["url"].as_str().unwrap_or_default().to_string(),
                     created_at: content["createdAt"]
                         .as_str()
@@ -649,6 +679,179 @@ impl GitHubClient {
 
         Ok((sub_issues, linked_prs))
     }
+
+    /// Batched GraphQL enrichment for open issues: fetches explicit `blockedBy` / `blocking`
+    /// relationships, `closedByPullRequestsReferences`, and the latest comments in chunks of 50
+    /// so sync never performs N+1 per-issue REST calls.
+    pub async fn fetch_issues_enrichment_batch(
+        &self,
+        token: &str,
+        issue_ids: &[String],
+    ) -> AppResult<Vec<IssueEnrichment>> {
+        const QUERY: &str = r#"
+            query IssueEnrichmentBatch($ids: [ID!]!) {
+              nodes(ids: $ids) {
+                ... on Issue {
+                  id
+                  blockedBy(first: 25) {
+                    nodes {
+                      id
+                      number
+                      title
+                      state
+                      url
+                      repository {
+                        nameWithOwner
+                      }
+                    }
+                  }
+                  blocking(first: 25) {
+                    nodes {
+                      id
+                      number
+                      title
+                      state
+                      url
+                      repository {
+                        nameWithOwner
+                      }
+                    }
+                  }
+                  closedByPullRequestsReferences(first: 10) {
+                    nodes {
+                      number
+                      title
+                      state
+                      url
+                    }
+                  }
+                  comments(last: 3) {
+                    nodes {
+                      id
+                      body
+                      createdAt
+                      updatedAt
+                      author {
+                        login
+                        avatarUrl
+                      }
+                    }
+                  }
+                }
+              }
+            }
+        "#;
+
+        let mut results = Vec::new();
+        for chunk in issue_ids.chunks(50) {
+            let data: Value = self
+                .execute_graphql(token, QUERY, json!({ "ids": chunk }))
+                .await?;
+
+            if let Some(nodes) = data["nodes"].as_array() {
+                for node in nodes {
+                    let Some(id) = node["id"].as_str() else {
+                        continue;
+                    };
+                    let dependencies = IssueDependencies {
+                        blocks: parse_dependency_nodes(&node["blocking"]["nodes"]),
+                        blocked_by: parse_dependency_nodes(&node["blockedBy"]["nodes"]),
+                    };
+                    let linked_prs = node["closedByPullRequestsReferences"]["nodes"]
+                        .as_array()
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|pr| {
+                                    Some(LinkedPr {
+                                        number: pr["number"].as_i64()?,
+                                        title: pr["title"].as_str().unwrap_or_default().to_string(),
+                                        state: pr["state"].as_str().unwrap_or("OPEN").to_string(),
+                                        html_url: pr["url"].as_str().unwrap_or_default().to_string(),
+                                    })
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let recent_comments = node["comments"]["nodes"]
+                        .as_array()
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|c| {
+                                    Some(IssueComment {
+                                        id: c["id"].as_str()?.to_string(),
+                                        author_login: c["author"]["login"]
+                                            .as_str()
+                                            .unwrap_or("ghost")
+                                            .to_string(),
+                                        author_avatar_url: c["author"]["avatarUrl"]
+                                            .as_str()
+                                            .map(ToOwned::to_owned),
+                                        body: c["body"].as_str().unwrap_or_default().to_string(),
+                                        created_at: c["createdAt"]
+                                            .as_str()
+                                            .unwrap_or_default()
+                                            .to_string(),
+                                        updated_at: c["updatedAt"]
+                                            .as_str()
+                                            .unwrap_or_default()
+                                            .to_string(),
+                                    })
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    results.push(IssueEnrichment {
+                        issue_id: id.to_string(),
+                        dependencies,
+                        linked_prs,
+                        recent_comments,
+                    });
+                }
+            }
+        }
+        Ok(results)
+    }
+}
+
+/// Result of batched GraphQL relation & dependency enrichment for a single issue.
+#[derive(Debug, Clone)]
+pub struct IssueEnrichment {
+    pub issue_id: String,
+    pub dependencies: IssueDependencies,
+    pub linked_prs: Vec<LinkedPr>,
+    pub recent_comments: Vec<IssueComment>,
+}
+
+fn parse_dependency_nodes(val: &Value) -> Vec<IssueDependencyRef> {
+    val.as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|n| {
+                    let id = n["id"].as_str()?.to_string();
+                    let number = n["number"].as_i64()?;
+                    let html_url = n["url"].as_str().unwrap_or_default().to_string();
+                    let repo_full_name = n["repository"]["nameWithOwner"]
+                        .as_str()
+                        .map(ToOwned::to_owned)
+                        .unwrap_or_else(|| {
+                            html_url
+                                .strip_prefix("https://github.com/")
+                                .and_then(|u| u.split_once("/issues/"))
+                                .map(|(r, _)| r.to_string())
+                                .unwrap_or_default()
+                        });
+                    Some(IssueDependencyRef {
+                        id,
+                        repo_full_name,
+                        number,
+                        title: n["title"].as_str().unwrap_or_default().to_string(),
+                        state: IssueState::from_db(n["state"].as_str().unwrap_or("OPEN")),
+                        html_url,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn parse_project_summary(node: &Value, owner: &str) -> Option<ProjectV2Summary> {

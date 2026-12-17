@@ -8,6 +8,11 @@ src-tauri/target/
 src-tauri/gen/
 *.tsbuildinfo
 
+# Test artifacts
+test-results/
+playwright-report/
+blob-report/
+
 # Local SQLite databases
 *.db
 *.db-wal

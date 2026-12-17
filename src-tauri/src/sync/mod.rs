@@ -38,7 +38,7 @@ pub struct SyncBatch {
 #[async_trait]
 pub trait StatusBackend: Send + Sync {
     async fn fetch_columns(&self) -> Result<Vec<BoardColumn>, SyncError>;
-    async fn fetch_items(&self, cursor: Option<&str>) -> Result<SyncBatch, SyncError>;
+    async fn fetch_items(&self, cursor: Option<&str>, app: Option<&tauri::AppHandle>) -> Result<SyncBatch, SyncError>;
     async fn move_item_status(
         &self,
         issue_id: &str,
@@ -48,6 +48,7 @@ pub trait StatusBackend: Send + Sync {
 
 /// Orchestrates background polling, outbox delivery, rollback, and Tauri event emissions.
 pub struct SyncEngine {
+    cycle_lock: tokio::sync::Mutex<()>,
     db: Database,
     github: GitHubClient,
     status: Arc<RwLock<SyncStatusEvent>>,
@@ -57,6 +58,7 @@ pub struct SyncEngine {
 impl SyncEngine {
     pub fn new(db: Database, github: GitHubClient) -> Self {
         Self {
+            cycle_lock: tokio::sync::Mutex::new(()),
             db,
             github,
             status: Arc::new(RwLock::new(SyncStatusEvent::default())),
@@ -74,6 +76,13 @@ impl SyncEngine {
     /// Signals the background sync loop to wake up immediately (e.g. after enqueueing an outbox mutation).
     pub fn nudge(&self) {
         self.notify.notify_one();
+    }
+
+    /// Acquires the same lock used by full sync cycles. Commands that change issue identity
+    /// (such as repository transfers) use this so an in-flight poll cannot overwrite their local
+    /// cache update with a stale snapshot.
+    pub async fn acquire_cycle_lock(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.cycle_lock.lock().await
     }
 
     fn set_and_emit_status(&self, app: Option<&AppHandle>, next: SyncStatusEvent) {
@@ -159,6 +168,7 @@ impl SyncEngine {
 
     /// Flushes queued optimistic mutations without running a full remote read poll.
     pub async fn process_outbox_only(&self, app: Option<&AppHandle>) -> AppResult<(usize, usize)> {
+        let _guard = self.cycle_lock.lock().await;
         let Some(token) = auth::get_token()? else {
             return Ok((0, 0));
         };
@@ -179,6 +189,7 @@ impl SyncEngine {
     /// Executes a complete sync pass: drains the outbox, pulls remote columns & items,
     /// updates SQLite, and emits `sync:status` + `board:updated`.
     pub async fn run_sync_cycle(&self, app: Option<&AppHandle>) -> AppResult<SyncReport> {
+        let _guard = self.cycle_lock.lock().await;
         let token = auth::get_token()?.ok_or_else(|| {
             AppError::Auth("Not authenticated with GitHub. Configure auth in Settings.".to_string())
         })?;
@@ -263,7 +274,7 @@ impl SyncEngine {
             None => None,
         };
 
-        let batch = backend.fetch_items(cursor.as_deref()).await?;
+        let batch = backend.fetch_items(cursor.as_deref(), app).await?;
 
         let updated_issues = batch.issues.len();
         let synced_repos = batch.synced_repos;
@@ -277,7 +288,53 @@ impl SyncEngine {
             Ok(())
         })?;
 
-        // 4. Refresh cached open mention issue IDs (includes comment mentions via GitHub Search API).
+        // 4. Batched GraphQL enrichment for open issues: explicit blocking dependencies,
+        //    linked PRs (for Today merged-PR closure review), and latest comments in 1-2 requests.
+        if let Ok(open_ids) = self
+            .db
+            .with_conn(|conn| queries::list_open_remote_issue_ids(conn, 250))
+        {
+            if !open_ids.is_empty() {
+                match self
+                    .github
+                    .fetch_issues_enrichment_batch(&token, &open_ids)
+                    .await
+                {
+                    Ok(enrichments) => {
+                        if let Err(err) = self.db.with_conn(|conn| {
+                            let tx = rusqlite::Transaction::new_unchecked(
+                                conn,
+                                rusqlite::TransactionBehavior::Immediate,
+                            )?;
+                            for item in &enrichments {
+                                queries::update_issue_dependencies(
+                                    &tx,
+                                    &item.issue_id,
+                                    &item.dependencies,
+                                )?;
+                                queries::update_issue_linked_prs(
+                                    &tx,
+                                    &item.issue_id,
+                                    &item.linked_prs,
+                                )?;
+                                for comment in &item.recent_comments {
+                                    queries::insert_issue_comment(&tx, &item.issue_id, comment)?;
+                                }
+                            }
+                            tx.commit()?;
+                            Ok(())
+                        }) {
+                            warn!("Failed to persist batched issue enrichment: {err}");
+                        }
+                    }
+                    Err(err) => {
+                        warn!("Batched dependency/relation enrichment skipped: {err}");
+                    }
+                }
+            }
+        }
+
+        // 5. Refresh cached open mention issue IDs (includes comment mentions via GitHub Search API).
         if let Ok(auth_state) = auth::auth_status(&self.db, &self.github).await {
             if let Some(username) = auth_state.username.filter(|u| !u.trim().is_empty()) {
                 match self
@@ -353,6 +410,16 @@ impl SyncEngine {
                             .db
                             .with_conn(|conn| outbox::rollback_job(conn, &exhausted_job))
                             .unwrap_or(false);
+                        let failed_issue_id = serde_json::from_str::<serde_json::Value>(
+                            &exhausted_job.payload_json,
+                        )
+                        .ok()
+                        .and_then(|val| {
+                            val.get("issueId")
+                                .or_else(|| val.get("localIssueId"))
+                                .and_then(|v| v.as_str())
+                                .map(ToOwned::to_owned)
+                        });
 
                         if let Some(handle) = app {
                             let _ = handle.emit(
@@ -360,6 +427,7 @@ impl SyncEngine {
                                 OutboxFailedEvent {
                                     outbox_id: exhausted_job.id,
                                     action_type: exhausted_job.action_type,
+                                    issue_id: failed_issue_id,
                                     error: err_msg,
                                     rolled_back,
                                 },

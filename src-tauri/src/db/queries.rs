@@ -8,9 +8,10 @@ use crate::db::migrations::DEFAULT_LABEL_BOARD_ID;
 use crate::db::outbox;
 use crate::error::{AppError, AppResult};
 use crate::models::{
-    BoardColumn, BoardFilter, BoardSnapshot, CreateIssueInput, Issue, IssueComment, IssueDetail,
-    IssueLabel, IssuePatch, IssueState, LinkedPr, ProjectV2Summary, QuickView, Repository,
-    SubIssueRef, SyncConfig, SyncMode, SyncStatusEvent, UpdateIssuePayload, UserRef, ViewCounts,
+    BoardColumn, BoardFilter, BoardSnapshot, CreateIssueInput, Issue, IssueComment,
+    IssueDependencies, IssueDetail, IssueLabel, IssuePatch, IssueState, LinkedPr, ProjectV2Summary,
+    QuickView, Repository, SubIssueRef, SyncConfig, SyncMode, SyncStatusEvent, UpdateIssuePayload,
+    UserRef, ViewCounts,
 };
 
 const SYNC_CONFIG_KEY: &str = "sync_config";
@@ -425,13 +426,14 @@ fn upsert_issue_with_protection(
     let assignees_json = serde_json::to_string(&issue.assignees)?;
     let labels_json = serde_json::to_string(&issue.labels)?;
     let linked_prs_json = serde_json::to_string(&issue.linked_prs)?;
+    let dependencies_json = serde_json::to_string(&issue.dependencies)?;
 
     let sql = if preserve_local_status {
         "INSERT INTO issues (
             id, repo_id, number, title, body, state, column_id, project_item_id,
             parent_issue_id, author_login, assignees_json, labels_json, linked_prs_json,
-            html_url, created_at, updated_at, comments_count, seen_comments_count
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?17)
+            dependencies_json, html_url, created_at, updated_at, comments_count, seen_comments_count
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?18)
         ON CONFLICT(id) DO UPDATE SET
             title = issues.title,
             body = issues.body,
@@ -447,6 +449,11 @@ fn upsert_issue_with_protection(
                 THEN issues.linked_prs_json
                 ELSE excluded.linked_prs_json
             END,
+            dependencies_json = CASE
+                WHEN excluded.dependencies_json = '{\"blocks\":[],\"blockedBy\":[]}' AND issues.dependencies_json != '{\"blocks\":[],\"blockedBy\":[]}'
+                THEN issues.dependencies_json
+                ELSE excluded.dependencies_json
+            END,
             html_url = excluded.html_url,
             updated_at = excluded.updated_at,
             comments_count = excluded.comments_count,
@@ -459,8 +466,8 @@ fn upsert_issue_with_protection(
         "INSERT INTO issues (
             id, repo_id, number, title, body, state, column_id, project_item_id,
             parent_issue_id, author_login, assignees_json, labels_json, linked_prs_json,
-            html_url, created_at, updated_at, comments_count, seen_comments_count
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?17)
+            dependencies_json, html_url, created_at, updated_at, comments_count, seen_comments_count
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?18)
         ON CONFLICT(id) DO UPDATE SET
             title = excluded.title,
             body = excluded.body,
@@ -475,6 +482,11 @@ fn upsert_issue_with_protection(
                 WHEN excluded.linked_prs_json = '[]' AND issues.linked_prs_json != '[]'
                 THEN issues.linked_prs_json
                 ELSE excluded.linked_prs_json
+            END,
+            dependencies_json = CASE
+                WHEN excluded.dependencies_json = '{\"blocks\":[],\"blockedBy\":[]}' AND issues.dependencies_json != '{\"blocks\":[],\"blockedBy\":[]}'
+                THEN issues.dependencies_json
+                ELSE excluded.dependencies_json
             END,
             html_url = excluded.html_url,
             updated_at = excluded.updated_at,
@@ -502,6 +514,7 @@ fn upsert_issue_with_protection(
             assignees_json,
             labels_json,
             linked_prs_json,
+            dependencies_json,
             issue.html_url,
             issue.created_at,
             issue.updated_at,
@@ -526,6 +539,34 @@ pub fn update_issue_linked_prs(
     Ok(())
 }
 
+/// Updates only `dependencies_json` for an issue (including clearing it when relationships are removed).
+pub fn update_issue_dependencies(
+    conn: &Connection,
+    issue_id: &str,
+    dependencies: &IssueDependencies,
+) -> AppResult<()> {
+    let dependencies_json = serde_json::to_string(dependencies)?;
+    conn.execute(
+        "UPDATE issues SET dependencies_json = ?1 WHERE id = ?2",
+        params![dependencies_json, issue_id],
+    )?;
+    Ok(())
+}
+
+/// Upserts a batch of remote issues inside an already-active SQLite transaction while enforcing
+/// `PendingOutboxDominatesRemotePoll`.
+pub fn upsert_issues_in_tx(conn: &Connection, issues: &[Issue]) -> AppResult<()> {
+    if issues.is_empty() {
+        return Ok(());
+    }
+    let protected_ids = outbox::pending_issue_mutations(conn)?;
+    for issue in issues {
+        let protected = protected_ids.contains(&issue.id);
+        upsert_issue_with_protection(conn, issue, protected)?;
+    }
+    Ok(())
+}
+
 /// Batch-upserts remote issues inside a single `BEGIN IMMEDIATE` transaction while enforcing
 /// `PendingOutboxDominatesRemotePoll`: issues with a `PENDING` or `IN_FLIGHT` `MOVE_STATUS` or
 /// `UPDATE_ISSUE` outbox job keep their local `title`, `body`, `state`, `column_id`,
@@ -535,13 +576,205 @@ pub fn upsert_issues_batch(conn: &Connection, issues: &[Issue]) -> AppResult<()>
         return Ok(());
     }
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
-    let protected_ids = outbox::pending_issue_mutations(&tx)?;
-    for issue in issues {
-        let protected = protected_ids.contains(&issue.id);
-        upsert_issue_with_protection(&tx, issue, protected)?;
-    }
+    upsert_issues_in_tx(&tx, issues)?;
     tx.commit()?;
     Ok(())
+}
+
+/// Applies a completed GitHub issue transfer in SQLite, migrating pins/hides/comments when
+/// GitHub assigns a new node ID and invalidating source & destination repository ETags.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_issue_transfer(
+    conn: &Connection,
+    old_issue_id: &str,
+    new_issue_id: &str,
+    target_repo_id: &str,
+    new_number: i64,
+    new_html_url: &str,
+    labels: &[IssueLabel],
+    assignees: &[UserRef],
+    column_id: Option<&str>,
+    updated_at: &str,
+) -> AppResult<Issue> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let existing = get_issue_by_id(&tx, old_issue_id)?;
+    let old_repo_id = existing.repo_id.clone();
+    let labels_json = serde_json::to_string(labels)?;
+    let assignees_json = serde_json::to_string(assignees)?;
+
+    if new_issue_id == old_issue_id {
+        tx.execute(
+            "UPDATE issues
+             SET repo_id = ?1, number = ?2, html_url = ?3, updated_at = ?4,
+                 labels_json = ?5, assignees_json = ?6, column_id = COALESCE(?7, column_id)
+             WHERE id = ?8",
+            params![
+                target_repo_id,
+                new_number,
+                new_html_url,
+                updated_at,
+                labels_json,
+                assignees_json,
+                column_id,
+                old_issue_id,
+            ],
+        )?;
+    } else {
+        let was_pinned: Option<(i32, String)> = tx
+            .query_row(
+                "SELECT position, pinned_at FROM pinned_items WHERE issue_id = ?1",
+                [old_issue_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let was_hidden: Option<String> = tx
+            .query_row(
+                "SELECT hidden_at FROM hidden_issues WHERE issue_id = ?1",
+                [old_issue_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let cached_comments = list_issue_comments(&tx, old_issue_id)?;
+        let seen_comments: Option<u32> = tx
+            .query_row(
+                "SELECT seen_comments_count FROM issues WHERE id = ?1",
+                [old_issue_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+
+        let target_repo = get_repository_by_id(&tx, target_repo_id)?;
+        let mut migrated = existing.clone();
+        migrated.id = new_issue_id.to_string();
+        migrated.repo_id = target_repo.id.clone();
+        migrated.repo_full_name = target_repo.full_name.clone();
+        migrated.number = new_number;
+        migrated.html_url = new_html_url.to_string();
+        migrated.labels = labels.to_vec();
+        migrated.assignees = assignees.to_vec();
+        if let Some(col) = column_id {
+            migrated.column_id = Some(col.to_string());
+        }
+        migrated.updated_at = updated_at.to_string();
+
+        tx.execute(
+            "UPDATE issues SET parent_issue_id = ?1 WHERE parent_issue_id = ?2",
+            params![new_issue_id, old_issue_id],
+        )?;
+        tx.execute("DELETE FROM issues WHERE id = ?1", [old_issue_id])?;
+        upsert_issue(&tx, &migrated)?;
+        if let Some((pos, pinned_at)) = was_pinned {
+            tx.execute(
+                "INSERT OR REPLACE INTO pinned_items (issue_id, position, pinned_at) VALUES (?1, ?2, ?3)",
+                params![new_issue_id, pos, pinned_at],
+            )?;
+        }
+        if let Some(hidden_at) = was_hidden {
+            tx.execute(
+                "INSERT OR REPLACE INTO hidden_issues (issue_id, hidden_at) VALUES (?1, ?2)",
+                params![new_issue_id, hidden_at],
+            )?;
+        }
+        for comment in &cached_comments {
+            insert_issue_comment(&tx, new_issue_id, comment)?;
+        }
+        // Cached comments are copies of the old issue's comments, so restore the authoritative
+        // counters that `insert_issue_comment` incremented as if they were new local comments.
+        let seen_after = seen_comments.unwrap_or(migrated.comments_count);
+        tx.execute(
+            "UPDATE issues SET comments_count = ?1, seen_comments_count = ?2 WHERE id = ?3",
+            params![migrated.comments_count, seen_after, new_issue_id],
+        )?;
+    }
+
+    // Invalidate ETags on source and destination repos so the next sync reconciles both cleanly.
+    tx.execute(
+        "UPDATE repositories SET etag = NULL WHERE id IN (?1, ?2)",
+        params![old_repo_id, target_repo_id],
+    )?;
+
+    let updated = get_issue_by_id(&tx, new_issue_id)?;
+    tx.commit()?;
+    Ok(updated)
+}
+
+/// Persists a cross-owner transfer in SQLite: closes the original issue in the source repository,
+/// inserts the newly created issue in the destination repository, migrates pin/hide state, and
+/// clears both repositories' ETags.
+pub fn record_cross_owner_transfer(
+    conn: &Connection,
+    old_issue_id: &str,
+    new_issue: &Issue,
+    closed_at: &str,
+) -> AppResult<Issue> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let existing = get_issue_by_id(&tx, old_issue_id)?;
+    let old_repo_id = existing.repo_id.clone();
+
+    let was_pinned: Option<(i32, String)> = tx
+        .query_row(
+            "SELECT position, pinned_at FROM pinned_items WHERE issue_id = ?1",
+            [old_issue_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let was_hidden: Option<String> = tx
+        .query_row(
+            "SELECT hidden_at FROM hidden_issues WHERE issue_id = ?1",
+            [old_issue_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+
+    // Mark original issue CLOSED in the source repository and clear its pin/hide flags.
+    tx.execute(
+        "UPDATE issues SET state = 'CLOSED', updated_at = ?1 WHERE id = ?2",
+        params![closed_at, old_issue_id],
+    )?;
+    tx.execute("DELETE FROM pinned_items WHERE issue_id = ?1", [old_issue_id])?;
+    tx.execute("DELETE FROM hidden_issues WHERE issue_id = ?1", [old_issue_id])?;
+
+    upsert_issue(&tx, new_issue)?;
+    if let Some((pos, pinned_at)) = was_pinned {
+        tx.execute(
+            "INSERT OR REPLACE INTO pinned_items (issue_id, position, pinned_at) VALUES (?1, ?2, ?3)",
+            params![new_issue.id, pos, pinned_at],
+        )?;
+    }
+    if let Some(hidden_at) = was_hidden {
+        tx.execute(
+            "INSERT OR REPLACE INTO hidden_issues (issue_id, hidden_at) VALUES (?1, ?2)",
+            params![new_issue.id, hidden_at],
+        )?;
+    }
+
+    tx.execute(
+        "UPDATE repositories SET etag = NULL WHERE id IN (?1, ?2)",
+        params![old_repo_id, new_issue.repo_id],
+    )?;
+
+    let saved = get_issue_by_id(&tx, &new_issue.id)?;
+    tx.commit()?;
+    Ok(saved)
+}
+
+/// Lists open GitHub-backed issue node IDs (excluding unsynced local issues) for batched enrichment.
+pub fn list_open_remote_issue_ids(conn: &Connection, limit: usize) -> AppResult<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT i.id
+         FROM issues i
+         INNER JOIN repositories r ON r.id = i.repo_id
+         WHERE i.state = 'OPEN' AND i.number > 0 AND r.is_hidden = 0
+         ORDER BY i.updated_at DESC
+         LIMIT ?1",
+    )?;
+    let rows = stmt.query_map([limit as i64], |row| row.get::<_, String>(0))?;
+    let mut ids = Vec::new();
+    for row in rows {
+        ids.push(row?);
+    }
+    Ok(ids)
 }
 
 /// Returns cached closed issues for the requested repositories ordered by `updated_at` desc.
@@ -557,7 +790,7 @@ pub fn list_closed_issues_for_repos(
     let mut stmt = conn.prepare(
         "SELECT i.id, i.repo_id, r.full_name, i.number, i.title, i.body, i.state,
                 i.column_id, i.project_item_id, i.parent_issue_id, i.author_login,
-                i.assignees_json, i.labels_json, i.linked_prs_json,
+                i.assignees_json, i.labels_json, i.linked_prs_json, i.dependencies_json,
                 i.html_url, i.created_at, i.updated_at,
                 EXISTS(SELECT 1 FROM pinned_items p WHERE p.issue_id = i.id),
                 EXISTS(SELECT 1 FROM hidden_issues h WHERE h.issue_id = i.id),
@@ -583,13 +816,14 @@ pub fn list_closed_issues_for_repos(
             assignees_json: row.get(11)?,
             labels_json: row.get(12)?,
             linked_prs_json: row.get(13)?,
-            html_url: row.get(14)?,
-            created_at: row.get(15)?,
-            updated_at: row.get(16)?,
-            is_pinned: row.get::<_, i64>(17)? != 0,
-            is_hidden: row.get::<_, i64>(18)? != 0,
-            comments_count: row.get::<_, u32>(19)?,
-            seen_comments_count: row.get::<_, Option<u32>>(20)?,
+            dependencies_json: row.get(14)?,
+            html_url: row.get(15)?,
+            created_at: row.get(16)?,
+            updated_at: row.get(17)?,
+            is_pinned: row.get::<_, i64>(18)? != 0,
+            is_hidden: row.get::<_, i64>(19)? != 0,
+            comments_count: row.get::<_, u32>(20)?,
+            seen_comments_count: row.get::<_, Option<u32>>(21)?,
         })
     })?;
 
@@ -660,6 +894,7 @@ struct RawIssueRow {
     assignees_json: String,
     labels_json: String,
     linked_prs_json: String,
+    dependencies_json: String,
     html_url: String,
     created_at: String,
     updated_at: String,
@@ -673,6 +908,8 @@ fn raw_row_to_issue(raw: RawIssueRow, sub_issues: Vec<SubIssueRef>) -> Issue {
     let assignees: Vec<UserRef> = serde_json::from_str(&raw.assignees_json).unwrap_or_default();
     let labels: Vec<IssueLabel> = serde_json::from_str(&raw.labels_json).unwrap_or_default();
     let linked_prs: Vec<LinkedPr> = serde_json::from_str(&raw.linked_prs_json).unwrap_or_default();
+    let dependencies: IssueDependencies =
+        serde_json::from_str(&raw.dependencies_json).unwrap_or_default();
     let seen = raw.seen_comments_count.unwrap_or(raw.comments_count);
     let new_comments_count = raw.comments_count.saturating_sub(seen);
 
@@ -692,6 +929,7 @@ fn raw_row_to_issue(raw: RawIssueRow, sub_issues: Vec<SubIssueRef>) -> Issue {
         labels,
         linked_prs,
         sub_issues,
+        dependencies,
         html_url: raw.html_url,
         created_at: raw.created_at,
         updated_at: raw.updated_at,
@@ -708,7 +946,7 @@ pub fn get_issue_by_id(conn: &Connection, issue_id: &str) -> AppResult<Issue> {
         .query_row(
             "SELECT i.id, i.repo_id, r.full_name, i.number, i.title, i.body, i.state,
                     i.column_id, i.project_item_id, i.parent_issue_id, i.author_login,
-                    i.assignees_json, i.labels_json, i.linked_prs_json,
+                    i.assignees_json, i.labels_json, i.linked_prs_json, i.dependencies_json,
                     i.html_url, i.created_at, i.updated_at,
                     EXISTS(SELECT 1 FROM pinned_items p WHERE p.issue_id = i.id),
                     EXISTS(SELECT 1 FROM hidden_issues h WHERE h.issue_id = i.id),
@@ -733,13 +971,14 @@ pub fn get_issue_by_id(conn: &Connection, issue_id: &str) -> AppResult<Issue> {
                     assignees_json: row.get(11)?,
                     labels_json: row.get(12)?,
                     linked_prs_json: row.get(13)?,
-                    html_url: row.get(14)?,
-                    created_at: row.get(15)?,
-                    updated_at: row.get(16)?,
-                    is_pinned: row.get::<_, i64>(17)? != 0,
-                    is_hidden: row.get::<_, i64>(18)? != 0,
-                    comments_count: row.get::<_, u32>(19)?,
-                    seen_comments_count: row.get::<_, Option<u32>>(20)?,
+                    dependencies_json: row.get(14)?,
+                    html_url: row.get(15)?,
+                    created_at: row.get(16)?,
+                    updated_at: row.get(17)?,
+                    is_pinned: row.get::<_, i64>(18)? != 0,
+                    is_hidden: row.get::<_, i64>(19)? != 0,
+                    comments_count: row.get::<_, u32>(20)?,
+                    seen_comments_count: row.get::<_, Option<u32>>(21)?,
                 })
             },
         )
@@ -814,7 +1053,7 @@ pub fn get_board_snapshot(
     let mut stmt = conn.prepare(
         "SELECT i.id, i.repo_id, r.full_name, i.number, i.title, i.body, i.state,
                 i.column_id, i.project_item_id, i.parent_issue_id, i.author_login,
-                i.assignees_json, i.labels_json, i.linked_prs_json,
+                i.assignees_json, i.labels_json, i.linked_prs_json, i.dependencies_json,
                 i.html_url, i.created_at, i.updated_at,
                 EXISTS(SELECT 1 FROM pinned_items p WHERE p.issue_id = i.id),
                 EXISTS(SELECT 1 FROM hidden_issues h WHERE h.issue_id = i.id),
@@ -842,15 +1081,16 @@ pub fn get_board_snapshot(
             assignees_json: row.get(11)?,
             labels_json: row.get(12)?,
             linked_prs_json: row.get(13)?,
-            html_url: row.get(14)?,
-            created_at: row.get(15)?,
-            updated_at: row.get(16)?,
-            is_pinned: row.get::<_, i64>(17)? != 0,
-            is_hidden: row.get::<_, i64>(18)? != 0,
-            comments_count: row.get::<_, u32>(19)?,
-            seen_comments_count: row.get::<_, Option<u32>>(20)?,
+            dependencies_json: row.get(14)?,
+            html_url: row.get(15)?,
+            created_at: row.get(16)?,
+            updated_at: row.get(17)?,
+            is_pinned: row.get::<_, i64>(18)? != 0,
+            is_hidden: row.get::<_, i64>(19)? != 0,
+            comments_count: row.get::<_, u32>(20)?,
+            seen_comments_count: row.get::<_, Option<u32>>(21)?,
         };
-        let repo_hidden = row.get::<_, i64>(21)? != 0;
+        let repo_hidden = row.get::<_, i64>(22)? != 0;
         Ok((raw, repo_hidden))
     })?;
 
@@ -1002,7 +1242,14 @@ pub fn get_board_snapshot(
         issues.push(issue);
     }
 
+    let mut recent_comments: std::collections::HashMap<String, Vec<IssueComment>> = std::collections::HashMap::new();
+    let mut stmt = conn.prepare("SELECT issue_id, id, author_login, author_avatar_url, body, created_at, updated_at FROM (SELECT *, ROW_NUMBER() OVER(PARTITION BY issue_id ORDER BY created_at DESC) AS rn FROM issue_comments) WHERE rn <= 3 ORDER BY created_at")?;
+    let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, IssueComment {
+        id: row.get(1)?, author_login: row.get(2)?, author_avatar_url: row.get(3)?, body: row.get(4)?, created_at: row.get(5)?, updated_at: row.get(6)?,
+    })))?;
+    for row in rows { let (id, comment) = row?; recent_comments.entry(id).or_default().push(comment); }
     Ok(BoardSnapshot {
+        recent_comments,
         repositories,
         projects,
         columns,
@@ -1209,7 +1456,7 @@ pub fn list_hidden_issues(conn: &Connection) -> AppResult<Vec<Issue>> {
     let mut stmt = conn.prepare(
         "SELECT i.id, i.repo_id, r.full_name, i.number, i.title, i.body, i.state,
                 i.column_id, i.project_item_id, i.parent_issue_id, i.author_login,
-                i.assignees_json, i.labels_json, i.linked_prs_json,
+                i.assignees_json, i.labels_json, i.linked_prs_json, i.dependencies_json,
                 i.html_url, i.created_at, i.updated_at,
                 EXISTS(SELECT 1 FROM pinned_items p WHERE p.issue_id = i.id),
                 1,
@@ -1236,13 +1483,14 @@ pub fn list_hidden_issues(conn: &Connection) -> AppResult<Vec<Issue>> {
             assignees_json: row.get(11)?,
             labels_json: row.get(12)?,
             linked_prs_json: row.get(13)?,
-            html_url: row.get(14)?,
-            created_at: row.get(15)?,
-            updated_at: row.get(16)?,
-            is_pinned: row.get::<_, i64>(17)? != 0,
-            is_hidden: row.get::<_, i64>(18)? != 0,
-            comments_count: row.get::<_, u32>(19)?,
-            seen_comments_count: row.get::<_, Option<u32>>(20)?,
+            dependencies_json: row.get(14)?,
+            html_url: row.get(15)?,
+            created_at: row.get(16)?,
+            updated_at: row.get(17)?,
+            is_pinned: row.get::<_, i64>(18)? != 0,
+            is_hidden: row.get::<_, i64>(19)? != 0,
+            comments_count: row.get::<_, u32>(20)?,
+            seen_comments_count: row.get::<_, Option<u32>>(21)?,
         })
     })?;
 
@@ -1338,6 +1586,7 @@ pub fn create_issue_local(
         labels,
         linked_prs: Vec::new(),
         sub_issues: Vec::new(),
+        dependencies: IssueDependencies::default(),
         html_url: format!("https://github.com/{}/issues", repo.full_name),
         created_at: now.clone(),
         updated_at: now,
@@ -1708,6 +1957,7 @@ mod tests {
                 .collect(),
             linked_prs: Vec::new(),
             sub_issues: Vec::new(),
+            dependencies: IssueDependencies::default(),
             html_url: format!("https://github.com/{repo_full_name}/issues/{number}"),
             created_at: "2026-01-01T00:00:00Z".to_string(),
             updated_at: format!("2026-01-01T00:00:{:02}Z", (number.abs() % 59)),
@@ -2441,6 +2691,243 @@ mod tests {
             assert_eq!(snap_restored.hidden_issue_count, 0);
             assert_eq!(snap_restored.pinned_issue_ids, vec![issue.id]);
 
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn upsert_issues_in_tx_works_inside_active_transaction_and_preserves_dependencies() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_conn(|conn| {
+            let repo = Repository {
+                id: "R_tx_1".to_string(),
+                owner: "org".to_string(),
+                name: "repo".to_string(),
+                full_name: "org/repo".to_string(),
+                is_hidden: false,
+                open_issue_count: 0,
+                last_synced_at: None,
+            };
+            upsert_repository(conn, &repo, None)?;
+
+            let mut issue = make_remote_issue(
+                "I_tx_1",
+                &repo.id,
+                &repo.full_name,
+                10,
+                "Payment API",
+                "",
+                IssueState::Open,
+                Some("col-todo"),
+                Some("alice"),
+                &[],
+                &[],
+            );
+            issue.dependencies = IssueDependencies {
+                blocks: vec![crate::models::IssueDependencyRef {
+                    id: "I_tx_2".to_string(),
+                    repo_full_name: "org/repo".to_string(),
+                    number: 11,
+                    title: "Payment UI".to_string(),
+                    state: IssueState::Open,
+                    html_url: "https://github.com/org/repo/issues/11".to_string(),
+                }],
+                blocked_by: vec![],
+            };
+            upsert_issue(conn, &issue)?;
+
+            // Simulate LabelsBackend per-repo transaction calling upsert_issues_in_tx.
+            let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+            let rest_poll = make_remote_issue(
+                "I_tx_1",
+                &repo.id,
+                &repo.full_name,
+                10,
+                "Payment API updated",
+                "",
+                IssueState::Open,
+                Some("col-in-progress"),
+                Some("alice"),
+                &[],
+                &[],
+            );
+            upsert_issues_in_tx(&tx, &[rest_poll])?;
+            tx.commit()?;
+
+            let loaded = get_issue_by_id(conn, "I_tx_1")?;
+            assert_eq!(loaded.title, "Payment API updated");
+            assert_eq!(loaded.dependencies.blocks.len(), 1);
+
+            // Explicit update clears dependencies cleanly.
+            update_issue_dependencies(conn, "I_tx_1", &IssueDependencies::default())?;
+            let cleared = get_issue_by_id(conn, "I_tx_1")?;
+            assert!(cleared.dependencies.blocks.is_empty());
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn apply_issue_transfer_migrates_id_preserves_pin_comments_and_clears_etags() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_conn(|conn| {
+            let src = Repository {
+                id: "R_src".to_string(),
+                owner: "org".to_string(),
+                name: "wrong-repo".to_string(),
+                full_name: "org/wrong-repo".to_string(),
+                is_hidden: false,
+                open_issue_count: 1,
+                last_synced_at: None,
+            };
+            let dst = Repository {
+                id: "R_dst".to_string(),
+                owner: "org".to_string(),
+                name: "right-repo".to_string(),
+                full_name: "org/right-repo".to_string(),
+                is_hidden: false,
+                open_issue_count: 0,
+                last_synced_at: None,
+            };
+            upsert_repositories_batch(conn, &[src.clone(), dst.clone()])?;
+            update_repository_sync_meta(conn, &src.id, Some("W/\"src-etag\""), "2026-01-01T00:00:00Z")?;
+            update_repository_sync_meta(conn, &dst.id, Some("W/\"dst-etag\""), "2026-01-01T00:00:00Z")?;
+
+            let issue = make_remote_issue(
+                "I_old_node",
+                &src.id,
+                &src.full_name,
+                5,
+                "Created in wrong repo",
+                "Details",
+                IssueState::Open,
+                Some("col-in-progress"),
+                Some("alice"),
+                &["alice"],
+                &["status:in-progress"],
+            );
+            upsert_issue(conn, &issue)?;
+            pin_issue(conn, &issue.id)?;
+            insert_issue_comment(
+                conn,
+                &issue.id,
+                &IssueComment {
+                    id: "C_1".to_string(),
+                    author_login: "bob".to_string(),
+                    author_avatar_url: None,
+                    body: "Move this".to_string(),
+                    created_at: "2026-01-02T00:00:00Z".to_string(),
+                    updated_at: "2026-01-02T00:00:00Z".to_string(),
+                },
+            )?;
+            // Simulate remote comments where only one of three is cached and two are unread.
+            conn.execute(
+                "UPDATE issues SET comments_count = 3, seen_comments_count = 1 WHERE id = ?1",
+                [issue.id.as_str()],
+            )?;
+
+            let moved = apply_issue_transfer(
+                conn,
+                "I_old_node",
+                "I_new_node",
+                &dst.id,
+                42,
+                "https://github.com/org/right-repo/issues/42",
+                &issue.labels,
+                &issue.assignees,
+                Some("col-in-progress"),
+                "2026-01-03T00:00:00Z",
+            )?;
+
+            assert_eq!(moved.id, "I_new_node");
+            assert_eq!(moved.repo_id, dst.id);
+            assert_eq!(moved.repo_full_name, "org/right-repo");
+            assert_eq!(moved.number, 42);
+            assert!(moved.is_pinned);
+            assert_eq!(moved.labels.len(), 1);
+            assert_eq!(moved.labels[0].name, "status:in-progress");
+            assert_eq!(moved.column_id.as_deref(), Some("col-in-progress"));
+            assert!(get_issue_by_id(conn, "I_old_node").is_err());
+            assert_eq!(list_issue_comments(conn, "I_new_node")?.len(), 1);
+            assert_eq!(moved.comments_count, 3);
+            assert_eq!(moved.new_comments_count, 2);
+            assert_eq!(get_repository_etag(conn, &src.id)?, None);
+            assert_eq!(get_repository_etag(conn, &dst.id)?, None);
+
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn record_cross_owner_transfer_closes_original_and_migrates_pin() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_conn(|conn| {
+            let src = Repository {
+                id: "R_org_a".to_string(),
+                owner: "org-a".to_string(),
+                name: "wrong-repo".to_string(),
+                full_name: "org-a/wrong-repo".to_string(),
+                is_hidden: false,
+                open_issue_count: 1,
+                last_synced_at: None,
+            };
+            let dst = Repository {
+                id: "R_org_b".to_string(),
+                owner: "org-b".to_string(),
+                name: "right-repo".to_string(),
+                full_name: "org-b/right-repo".to_string(),
+                is_hidden: false,
+                open_issue_count: 0,
+                last_synced_at: None,
+            };
+            upsert_repositories_batch(conn, &[src.clone(), dst.clone()])?;
+
+            let original = make_remote_issue(
+                "I_orig",
+                &src.id,
+                &src.full_name,
+                7,
+                "Wrong org issue",
+                "Body",
+                IssueState::Open,
+                Some("col-todo"),
+                Some("alice"),
+                &[],
+                &["status:todo"],
+            );
+            upsert_issue(conn, &original)?;
+            pin_issue(conn, &original.id)?;
+
+            let created = make_remote_issue(
+                "I_dest_new",
+                &dst.id,
+                &dst.full_name,
+                1,
+                "Wrong org issue",
+                "Body\n\n---\n_Moved from org-a/wrong-repo#7_",
+                IssueState::Open,
+                Some("col-todo"),
+                Some("alice"),
+                &[],
+                &["status:todo"],
+            );
+
+            let saved = record_cross_owner_transfer(
+                conn,
+                &original.id,
+                &created,
+                "2026-01-05T00:00:00Z",
+            )?;
+
+            assert_eq!(saved.id, "I_dest_new");
+            assert_eq!(saved.state, IssueState::Open);
+            assert!(saved.is_pinned);
+
+            let old_after = get_issue_by_id(conn, "I_orig")?;
+            assert_eq!(old_after.state, IssueState::Closed);
+            assert!(!old_after.is_pinned);
             Ok(())
         })
         .unwrap();

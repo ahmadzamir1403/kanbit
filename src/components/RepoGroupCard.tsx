@@ -1,10 +1,18 @@
 import { memo, useMemo } from 'react';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { ChevronDown, ChevronRight, FolderGit2, GripVertical, MessageSquare } from 'lucide-react';
+import {
+  ArrowRightLeft,
+  ChevronDown,
+  ChevronRight,
+  FolderGit2,
+  GripVertical,
+  MessageSquare,
+} from 'lucide-react';
 import type { Issue } from '../lib/types';
 import { useBoardStore } from '../store/boardStore';
 import { IssueRow } from './IssueRow';
+import { useWorkspaceDnd } from './WorkspaceDnd';
 
 export function getRepoGroupDragId(columnId: string, repoFullName: string): string {
   return `group::${columnId}::${repoFullName}`;
@@ -15,6 +23,7 @@ export interface RepoGroupCardProps {
   repoFullName: string;
   issues: Issue[];
   isOverlay?: boolean;
+  headerOnly?: boolean;
 }
 
 function formatRelativeTime(iso: string): string {
@@ -33,17 +42,22 @@ export const RepoGroupCard = memo(function RepoGroupCard({
   repoFullName,
   issues,
   isOverlay = false,
+  headerOnly = false,
 }: RepoGroupCardProps) {
   const collapseKey = `${columnId}::${repoFullName}`;
   const dragId = getRepoGroupDragId(columnId, repoFullName);
+  const repoId = issues[0]?.repoId ?? '';
   const isCollapsed = useBoardStore((s) => Boolean(s.collapsedRepos[collapseKey]));
   const toggleRepoCardCollapsed = useBoardStore((s) => s.toggleRepoCardCollapsed);
+  const { overTransferTargetId } = useWorkspaceDnd();
+  const isTransferDropTarget = !isOverlay && overTransferTargetId === dragId;
 
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: dragId,
     data: {
       type: 'repo-group',
       columnId,
+      repoId,
       repoFullName,
       issueCount: issues.length,
     },
@@ -82,16 +96,24 @@ export const RepoGroupCard = memo(function RepoGroupCard({
       style={style}
       aria-label={`${repoFullName} issues`}
       className={[
-        'overflow-hidden rounded-lg border bg-[var(--bg-surface)]',
+        'overflow-hidden border bg-[var(--bg-surface)] ui-transition-colors',
+        headerOnly && !isCollapsed && !isOverlay
+          ? 'rounded-t-lg border-b-0'
+          : 'rounded-lg',
         isOverlay
           ? 'border-[var(--accent-border)] shadow-2xl'
-          : 'border-[var(--border-default)]',
+          : isTransferDropTarget
+            ? 'border-[var(--accent)] ring-1 ring-[var(--accent)]/60'
+            : 'border-[var(--border-default)]',
         isDragging && !isOverlay ? 'opacity-40' : 'opacity-100',
       ].join(' ')}
     >
       <div
         className={[
-          'group/header flex w-full items-center justify-between gap-2.5 bg-[var(--bg-surface-elevated)] px-3.5 py-2.5 text-left hover:bg-[var(--bg-surface-hover)] ui-transition-colors',
+          'group/header flex w-full items-center justify-between gap-2.5 px-3.5 py-2.5 text-left ui-transition-colors',
+          isTransferDropTarget
+            ? 'bg-[var(--accent-subtle)]'
+            : 'bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)]',
           isOverlay ? 'cursor-grabbing' : '',
         ].join(' ')}
       >
@@ -139,25 +161,34 @@ export const RepoGroupCard = memo(function RepoGroupCard({
           tabIndex={-1}
           className="flex shrink-0 items-center gap-2.5 text-[13px] text-[var(--text-muted)]"
         >
-          {newCommentsInGroup > 0 && (
-            <span
-              className="inline-flex items-center gap-1 rounded-full border border-[var(--accent-border)] bg-[var(--accent-subtle)] px-1.5 py-0.5 text-[11.5px] font-medium text-[var(--accent-hover)]"
-              title={`${newCommentsInGroup} new ${newCommentsInGroup === 1 ? 'comment' : 'comments'} in ${repoFullName}`}
-            >
-              <MessageSquare className="h-3 w-3 shrink-0" />
-              <span className="tabular-nums">+{newCommentsInGroup}</span>
+          {isTransferDropTarget ? (
+            <span className="inline-flex items-center gap-1 rounded-full border border-[var(--accent)] bg-[var(--bg-sidebar)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent-hover)]">
+              <ArrowRightLeft className="h-3 w-3 shrink-0" />
+              <span>Drop to transfer</span>
             </span>
+          ) : (
+            <>
+              {newCommentsInGroup > 0 && (
+                <span
+                  className="inline-flex items-center gap-1 rounded-full border border-[var(--accent-border)] bg-[var(--accent-subtle)] px-1.5 py-0.5 text-[11.5px] font-medium text-[var(--accent-hover)]"
+                  title={`${newCommentsInGroup} new ${newCommentsInGroup === 1 ? 'comment' : 'comments'} in ${repoFullName}`}
+                >
+                  <MessageSquare className="h-3 w-3 shrink-0" />
+                  <span className="tabular-nums">+{newCommentsInGroup}</span>
+                </span>
+              )}
+              {latestUpdatedAt && (
+                <span className="tabular-nums">{formatRelativeTime(latestUpdatedAt)}</span>
+              )}
+              <span className="tabular-nums font-medium text-[var(--text-secondary)]">
+                {issues.length}
+              </span>
+            </>
           )}
-          {latestUpdatedAt && (
-            <span className="tabular-nums">{formatRelativeTime(latestUpdatedAt)}</span>
-          )}
-          <span className="tabular-nums font-medium text-[var(--text-secondary)]">
-            {issues.length}
-          </span>
         </button>
       </div>
 
-      {!isCollapsed && !isOverlay && (
+      {!isCollapsed && !isOverlay && !headerOnly && (
         <div className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]">
           {issues.map((issue) => (
             <IssueRow key={issue.id} issue={issue} mode="grouped" />
