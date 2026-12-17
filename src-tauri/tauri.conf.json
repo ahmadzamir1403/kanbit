@@ -36,6 +36,15 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQ1NTQ4QzNFMzM1OEJCMjIKUldRaXUxZ3pQb3hVUlJsSmpTbzBUMVhiamhrbUlyYnJkZjdGM3V6OGpSL2o5Qnc5bkQ1NmFUL2UK",
+      "endpoints": [
+        "https://github.com/ahmadzamir1403/kanbit/releases/latest/download/latest.json"
+      ]
+    }
   }
 }

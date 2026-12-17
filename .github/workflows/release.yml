@@ -37,6 +37,8 @@ jobs:
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
       - name: Build Tauri v2 installers & single-file exe
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: npm run tauri build
 
       - name: Stage Windows release assets
@@ -45,7 +47,9 @@ jobs:
           New-Item -ItemType Directory -Force -Path "release-assets" | Out-Null
           Copy-Item "src-tauri/target/release/kanbit.exe" "release-assets/Kanbit-windows-x64.exe" -Force
           Copy-Item "src-tauri/target/release/bundle/nsis/*-setup.exe" "release-assets/" -Force -ErrorAction SilentlyContinue
+          Copy-Item "src-tauri/target/release/bundle/nsis/*-setup.exe.sig" "release-assets/" -Force -ErrorAction SilentlyContinue
           Copy-Item "src-tauri/target/release/bundle/msi/*.msi" "release-assets/" -Force -ErrorAction SilentlyContinue
+          Copy-Item "src-tauri/target/release/bundle/msi/*.msi.sig" "release-assets/" -Force -ErrorAction SilentlyContinue
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
@@ -83,6 +87,7 @@ jobs:
 
       - name: Build Tauri v2 Universal macOS app & DMG
         env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           SIGN_CERT: ${{ secrets.APPLE_CERTIFICATE }}
           SIGN_CERT_PW: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           SIGN_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
@@ -110,7 +115,8 @@ jobs:
           codesign --verify --deep --strict --verbose=2 src-tauri/target/universal-apple-darwin/release/bundle/macos/Kanbit.app
           mkdir -p release-assets
           cp src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg release-assets/
-          tar -czf release-assets/Kanbit-macos-universal.app.tar.gz -C src-tauri/target/universal-apple-darwin/release/bundle/macos Kanbit.app
+          cp src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz release-assets/Kanbit-macos-universal.app.tar.gz
+          cp src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz.sig release-assets/Kanbit-macos-universal.app.tar.gz.sig
 
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4
@@ -123,6 +129,14 @@ jobs:
     needs: [build-windows, build-macos]
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
       - name: Download Windows artifacts
         uses: actions/download-artifact@v4
         with:
@@ -135,10 +149,18 @@ jobs:
           name: macos-release-assets
           path: release-assets
 
+      - name: Generate updater manifest
+        run: |
+          node scripts/generate-latest-json.mjs \
+            --assets release-assets \
+            --tag "${{ github.ref_name }}" \
+            --repo "${{ github.repository }}"
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          make_latest: "true"
           body: |
             ### Quick Install
             - **Windows:** Download `Kanbit_*_x64-setup.exe` (installer) or `Kanbit-windows-x64.exe` (portable).
@@ -148,4 +170,9 @@ jobs:
                 xattr -cr /Applications/Kanbit.app
                 ```
                 (Or go to **System Settings → Privacy & Security → Open Anyway**.)
+
+            ### Automatic updates
+            - Installed Windows and macOS builds check for updates automatically and offer a one-click **Update & restart** prompt.
+            - The portable `Kanbit-windows-x64.exe` does not self-update; download a newer portable build or use the installer.
+            - Users on v0.6.0 or earlier need to install this release once; future releases update inside the app.
           files: release-assets/*

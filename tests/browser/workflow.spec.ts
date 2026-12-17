@@ -22,5 +22,6 @@ test('board, selection, AI review, and transfer cancellation', async ({page})=>{
   await page.getByRole('button',{name:'Cancel',exact:true}).click();
   await page.getByRole('button',{name:/Today/}).first().click();
   await expect(page.getByRole('heading',{name:'Today',exact:true})).toBeVisible();
+  await expect(page.getByTestId('update-notice')).toHaveCount(0);
   expect(errors).toEqual([]);
 });
