@@ -1,4 +1,6 @@
+import { useState } from 'react';
 import {
+  AlertTriangle,
   LayoutList,
   Layers,
   PanelLeft,
@@ -35,10 +37,15 @@ export function TopBar() {
   const updateSyncConfig = useBoardStore((s) => s.updateSyncConfig);
   const openCreateModal = useBoardStore((s) => s.openCreateModal);
   const openSettingsModal = useBoardStore((s) => s.openSettingsModal);
+  const repoSyncProgress = useBoardStore((s) => s.repoSyncProgress);
+
+  const [showSyncDetails, setShowSyncDetails] = useState(false);
 
   const { syncConfig, syncStatus, projects } = snapshot;
-  const isSyncing = syncStatus.state === 'syncing';
+  const isSyncing = syncStatus.state === 'syncing' || repoSyncProgress.active;
   const hasSyncError = syncStatus.state === 'error';
+  const failedRepos = Object.values(repoSyncProgress.byRepo).filter((r) => r.state === 'failed');
+  const hasRepoFailures = failedRepos.length > 0;
 
   const boardSelectValue =
     syncConfig.mode === 'labels'
@@ -166,43 +173,114 @@ export function TopBar() {
           </button>
         </div>
 
-        {/* Interactive Sync Status Control */}
-        <button
-          type="button"
-          onClick={() => void triggerSync()}
-          disabled={isSyncing}
-          aria-label={isSyncing ? 'Syncing with GitHub' : 'Sync now with GitHub'}
-          title={
-            hasSyncError && syncStatus.message
-              ? syncStatus.message
-              : `Sync now (${formatRelativeSync(syncStatus.lastSyncedAt)})`
-          }
-          className="inline-flex h-8 items-center gap-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[13px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-60 ui-transition-colors md:px-2.5"
-        >
-          <RefreshCw
-            className={[
-              'h-3.5 w-3.5 shrink-0',
-              isSyncing
-                ? 'animate-spin text-[var(--accent-hover)]'
+        {/* Interactive Sync Status Control with Per-Repo Progress & Failure Popover */}
+        <div className="relative flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => void triggerSync()}
+            disabled={isSyncing}
+            aria-label={isSyncing ? 'Syncing with GitHub' : 'Sync now with GitHub'}
+            title={
+              hasSyncError && syncStatus.message
+                ? syncStatus.message
+                : isSyncing && repoSyncProgress.total > 0
+                  ? `Syncing repositories (${repoSyncProgress.completed}/${repoSyncProgress.total})`
+                  : `Sync now (${formatRelativeSync(syncStatus.lastSyncedAt)})`
+            }
+            className="inline-flex h-8 items-center gap-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[13px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-75 ui-transition-colors md:px-2.5"
+          >
+            <RefreshCw
+              className={[
+                'h-3.5 w-3.5 shrink-0',
+                isSyncing
+                  ? 'animate-spin text-[var(--accent-hover)]'
+                  : hasSyncError
+                    ? 'text-[var(--status-closed)]'
+                    : hasRepoFailures
+                      ? 'text-[var(--status-warning)]'
+                      : 'text-[var(--status-open)]',
+              ].join(' ')}
+            />
+            <span className="hidden whitespace-nowrap tabular-nums md:inline">
+              {isSyncing
+                ? repoSyncProgress.total > 0
+                  ? `Syncing ${repoSyncProgress.completed}/${repoSyncProgress.total}`
+                  : 'Syncing...'
                 : hasSyncError
-                  ? 'text-[var(--status-closed)]'
-                  : 'text-[var(--status-open)]',
-            ].join(' ')}
-          />
-          <span className="hidden whitespace-nowrap md:inline">
-            {isSyncing
-              ? 'Syncing...'
-              : hasSyncError
-                ? 'Sync error'
-                : formatRelativeSync(syncStatus.lastSyncedAt)}
-          </span>
-          {syncStatus.rateLimitRemaining !== null && syncStatus.rateLimitTotal !== null && (
-            <span className="hidden tabular-nums border-l border-[var(--border-subtle)] pl-2 text-[13px] text-[var(--text-muted)] xl:inline">
-              {syncStatus.rateLimitRemaining.toLocaleString()}/
-              {syncStatus.rateLimitTotal.toLocaleString()}
+                  ? 'Sync error'
+                  : formatRelativeSync(syncStatus.lastSyncedAt)}
             </span>
+            {syncStatus.rateLimitRemaining !== null && syncStatus.rateLimitTotal !== null && (
+              <span className="hidden tabular-nums border-l border-[var(--border-subtle)] pl-2 text-[13px] text-[var(--text-muted)] xl:inline">
+                {syncStatus.rateLimitRemaining.toLocaleString()}/
+                {syncStatus.rateLimitTotal.toLocaleString()}
+              </span>
+            )}
+          </button>
+
+          {hasRepoFailures && (
+            <button
+              type="button"
+              onClick={() => setShowSyncDetails((v) => !v)}
+              aria-expanded={showSyncDetails}
+              aria-label={`${failedRepos.length} repositories failed to sync`}
+              title={`${failedRepos.length} repositories failed to sync`}
+              className="inline-flex h-8 items-center gap-1 rounded-md border border-[var(--status-warning)]/40 bg-[var(--status-warning)]/12 px-2 text-[12px] font-medium text-[var(--status-warning)] hover:bg-[var(--status-warning)]/20 ui-transition-colors"
+            >
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              <span className="tabular-nums">{failedRepos.length}</span>
+            </button>
           )}
-        </button>
+
+          {showSyncDetails && hasRepoFailures && (
+            <div
+              role="region"
+              aria-label="Repository sync failures"
+              className="workspace-glass absolute top-10 right-0 z-50 w-[340px] rounded-lg border border-[var(--border-default)] bg-[var(--bg-sidebar)] p-3 shadow-2xl"
+            >
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <span className="text-[13px] font-semibold text-[var(--text-primary)]">
+                  Repo sync issues ({failedRepos.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowSyncDetails(false)}
+                  aria-label="Close sync details"
+                  className="flex h-6 w-6 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <ul className="max-h-52 space-y-2 overflow-y-auto text-[12px]">
+                {failedRepos.map((repo) => (
+                  <li
+                    key={repo.repoId}
+                    className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2"
+                  >
+                    <div className="font-medium text-[var(--text-primary)]">{repo.repoFullName}</div>
+                    <div className="mt-0.5 break-words text-[var(--status-warning)]">
+                      {repo.error ?? 'Failed to fetch repository issues'}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+              <div className="mt-2.5 flex justify-end">
+                <button
+                  type="button"
+                  disabled={isSyncing}
+                  onClick={() => {
+                    setShowSyncDetails(false);
+                    void triggerSync();
+                  }}
+                  className="inline-flex h-7 items-center gap-1.5 rounded-md bg-[var(--accent)] px-2.5 text-[12px] font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  <span>Retry sync</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
 
         {/* Primary CTA */}
         <button

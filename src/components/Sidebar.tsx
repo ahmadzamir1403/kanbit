@@ -1,6 +1,10 @@
 import { useMemo } from 'react';
+import { useDroppable } from '@dnd-kit/core';
 import {
+  AlarmClock,
+  AlertTriangle,
   Archive,
+  ArrowRightLeft,
   AtSign,
   ChevronDown,
   ChevronRight,
@@ -12,11 +16,14 @@ import {
   LayoutGrid,
   Play,
   Search,
+  Sun,
   UserCheck,
   X,
 } from 'lucide-react';
 import type { QuickView, Repository, ViewCounts } from '../lib/types';
+import { isIssueSnoozed, todayReasons, useWorkflow } from '../lib/workflow';
 import { useBoardStore } from '../store/boardStore';
+import { getSidebarRepoDropId, useWorkspaceDnd } from './WorkspaceDnd';
 
 const QUICK_VIEWS: Array<{
   id: QuickView;
@@ -35,6 +42,106 @@ interface SidebarProps {
   onCloseOverlay?: () => void;
 }
 
+interface SidebarRepoItemProps {
+  repo: Repository;
+  isFiltered: boolean;
+  repoSyncError: string | null;
+  isRepoSyncFailed: boolean;
+  onToggleFilter: (repoId: string) => void;
+  onToggleHidden: (repoId: string) => void;
+}
+
+function SidebarRepoItem({
+  repo,
+  isFiltered,
+  repoSyncError,
+  isRepoSyncFailed,
+  onToggleFilter,
+  onToggleHidden,
+}: SidebarRepoItemProps) {
+  const { activeIssue, overTransferTargetId } = useWorkspaceDnd();
+  const dropId = getSidebarRepoDropId(repo.id);
+  const canAcceptTransfer = activeIssue !== null && activeIssue.repoId !== repo.id;
+  const isTransferOver = canAcceptTransfer && overTransferTargetId === dropId;
+
+  const { setNodeRef } = useDroppable({
+    id: dropId,
+    data: {
+      type: 'sidebar-repo',
+      repoId: repo.id,
+      repoFullName: repo.fullName,
+    },
+  });
+
+  return (
+    <li
+      ref={setNodeRef}
+      data-sidebar-repo-id={repo.id}
+      className={[
+        'group flex items-center gap-1 rounded-md ui-transition-colors',
+        isTransferOver ? 'ring-1 ring-[var(--accent)] bg-[var(--accent-subtle)]' : '',
+      ].join(' ')}
+    >
+      <button
+        type="button"
+        onClick={() => onToggleFilter(repo.id)}
+        className={[
+          'flex min-w-0 flex-1 items-center justify-between rounded-md px-2 py-1.5 text-[13px] ui-transition-colors',
+          isTransferOver
+            ? 'font-medium text-[var(--text-primary)]'
+            : isFiltered
+              ? 'bg-[var(--accent-subtle)] font-medium text-[var(--text-primary)]'
+              : repo.isHidden
+                ? 'text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-secondary)]'
+                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]',
+        ].join(' ')}
+        title={
+          isTransferOver
+            ? `Drop to transfer #${activeIssue?.number} to ${repo.fullName}`
+            : isRepoSyncFailed
+              ? `${repo.fullName} — Sync failed: ${repoSyncError ?? 'Unknown error'}`
+              : `Filter by ${repo.fullName}`
+        }
+      >
+        <span className="flex min-w-0 items-center gap-2">
+          {isTransferOver ? (
+            <ArrowRightLeft className="h-3.5 w-3.5 shrink-0 text-[var(--accent-hover)]" />
+          ) : isRepoSyncFailed ? (
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[var(--status-warning)]" />
+          ) : (
+            <FolderGit2
+              className={[
+                'h-3.5 w-3.5 shrink-0',
+                isFiltered ? 'text-[var(--accent-hover)]' : 'text-[var(--text-muted)]',
+              ].join(' ')}
+            />
+          )}
+          <span className="truncate">{repo.name}</span>
+        </span>
+        {isTransferOver ? (
+          <span className="shrink-0 pl-2 text-[11px] font-semibold text-[var(--accent-hover)]">
+            Transfer
+          </span>
+        ) : (
+          <span className="tabular-nums pl-2 text-[13px] text-[var(--text-muted)]">
+            {repo.openIssueCount}
+          </span>
+        )}
+      </button>
+
+      <button
+        type="button"
+        onClick={() => onToggleHidden(repo.id)}
+        aria-label={repo.isHidden ? `Unhide ${repo.fullName}` : `Mute ${repo.fullName}`}
+        title={repo.isHidden ? `Restore ${repo.name} to board` : `Mute ${repo.name}`}
+        className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-[var(--text-muted)] opacity-0 hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] focus:opacity-100 group-hover:opacity-100 ui-transition-colors"
+      >
+        {repo.isHidden ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+      </button>
+    </li>
+  );
+}
+
 export function Sidebar({ isOverlay = false, onCloseOverlay }: SidebarProps = {}) {
   const snapshot = useBoardStore((s) => s.snapshot);
   const auth = useBoardStore((s) => s.auth);
@@ -47,14 +154,43 @@ export function Sidebar({ isOverlay = false, onCloseOverlay }: SidebarProps = {}
   const toggleRepoHidden = useBoardStore((s) => s.toggleRepoHidden);
   const openCommandPalette = useBoardStore((s) => s.openCommandPalette);
   const openSettingsModal = useBoardStore((s) => s.openSettingsModal);
+  const activeView = useBoardStore((s) => s.activeView);
   const setActiveView = useBoardStore((s) => s.setActiveView);
   const isClosedDrawerOpen = useBoardStore((s) => s.isClosedDrawerOpen);
   const openClosedDrawer = useBoardStore((s) => s.openClosedDrawer);
   const isHiddenDrawerOpen = useBoardStore((s) => s.isHiddenDrawerOpen);
   const openHiddenDrawer = useBoardStore((s) => s.openHiddenDrawer);
+  const isSnoozedDrawerOpen = useBoardStore((s) => s.isSnoozedDrawerOpen);
+  const openSnoozedDrawer = useBoardStore((s) => s.openSnoozedDrawer);
   const collapsedOrgs = useBoardStore((s) => s.collapsedOrgs);
   const toggleOrgCollapsed = useBoardStore((s) => s.toggleOrgCollapsed);
+  const repoSyncProgress = useBoardStore((s) => s.repoSyncProgress);
   const hiddenIssueCount = snapshot.hiddenIssueCount ?? 0;
+
+  const privateFields = useWorkflow((s) => s.privateFields);
+  const contexts = useWorkflow((s) => s.contexts);
+
+  const snoozedCount = useMemo(() => {
+    const now = Date.now();
+    return Object.values(privateFields).filter((f) => isIssueSnoozed(f, now)).length;
+  }, [privateFields]);
+
+  const todayCount = useMemo(() => {
+    const now = Date.now();
+    const colNames = new Map(snapshot.columns.map((c) => [c.id, c.name]));
+    return snapshot.issues.filter((i) => {
+      if (i.state !== 'OPEN') return false;
+      const reasons = todayReasons(
+        i,
+        contexts[i.id],
+        privateFields[i.id],
+        i.columnId ? (colNames.get(i.columnId) ?? '') : '',
+        snapshot.currentUser,
+        now,
+      );
+      return reasons.length > 0;
+    }).length;
+  }, [snapshot.issues, snapshot.columns, snapshot.currentUser, contexts, privateFields]);
 
   const hiddenRepoCount = useMemo(
     () => snapshot.repositories.filter((r) => r.isHidden).length,
@@ -149,15 +285,50 @@ export function Sidebar({ isOverlay = false, onCloseOverlay }: SidebarProps = {}
             Views
           </div>
           <ul className="space-y-0.5">
+            <li>
+              <button
+                type="button"
+                onClick={() => setActiveView('today')}
+                aria-current={activeView === 'today' ? 'page' : undefined}
+                className={[
+                  'flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-[13px] ui-transition-colors',
+                  activeView === 'today'
+                    ? 'bg-[var(--bg-surface-active)] font-medium text-[var(--text-primary)]'
+                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]',
+                ].join(' ')}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Sun
+                    className={[
+                      'h-4 w-4 shrink-0',
+                      activeView === 'today'
+                        ? 'text-[var(--accent-hover)]'
+                        : 'text-[var(--text-muted)]',
+                    ].join(' ')}
+                  />
+                  <span>Today</span>
+                </span>
+                <span
+                  className={[
+                    'tabular-nums text-[13px]',
+                    activeView === 'today'
+                      ? 'text-[var(--text-secondary)]'
+                      : 'text-[var(--text-muted)]',
+                  ].join(' ')}
+                >
+                  {todayCount}
+                </span>
+              </button>
+            </li>
             {QUICK_VIEWS.map((view) => {
               const Icon = view.icon;
-              const isActive = filter.quickView === view.id;
+              const isActive = activeView === 'workspace' && filter.quickView === view.id;
               const count = snapshot.viewCounts?.[view.countKey] ?? 0;
               return (
                 <li key={view.id}>
                   <button
                     type="button"
-                    onClick={() => void setFilter({ quickView: view.id })}
+                    onClick={() => { setActiveView('workspace'); void setFilter({ quickView: view.id }); }}
                     aria-current={isActive ? 'page' : undefined}
                     className={[
                       'flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-[13px] ui-transition-colors',
@@ -249,6 +420,46 @@ export function Sidebar({ isOverlay = false, onCloseOverlay }: SidebarProps = {}
                 )}
               </button>
             </li>
+            <li>
+              <button
+                type="button"
+                onClick={() => {
+                  if (activeView !== 'workspace') setActiveView('workspace');
+                  openSnoozedDrawer();
+                }}
+                aria-expanded={isSnoozedDrawerOpen}
+                className={[
+                  'flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-[13px] ui-transition-colors',
+                  isSnoozedDrawerOpen
+                    ? 'bg-[var(--bg-surface-active)] font-medium text-[var(--text-primary)]'
+                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]',
+                ].join(' ')}
+              >
+                <span className="flex items-center gap-2.5">
+                  <AlarmClock
+                    className={[
+                      'h-4 w-4 shrink-0',
+                      isSnoozedDrawerOpen
+                        ? 'text-[var(--accent-hover)]'
+                        : 'text-[var(--text-muted)]',
+                    ].join(' ')}
+                  />
+                  <span>Snoozed</span>
+                </span>
+                {snoozedCount > 0 && (
+                  <span
+                    className={[
+                      'tabular-nums text-[13px]',
+                      isSnoozedDrawerOpen
+                        ? 'text-[var(--text-secondary)]'
+                        : 'text-[var(--text-muted)]',
+                    ].join(' ')}
+                  >
+                    {snoozedCount}
+                  </span>
+                )}
+              </button>
+            </li>
           </ul>
         </nav>
 
@@ -301,59 +512,20 @@ export function Sidebar({ isOverlay = false, onCloseOverlay }: SidebarProps = {}
                     <ul className="mt-0.5 space-y-0.5 pl-3">
                       {repos.map((repo) => {
                         const isFiltered = filter.repoIds.includes(repo.id);
+                        const repoSync = repoSyncProgress.byRepo[repo.id];
                         return (
-                          <li key={repo.id} className="group flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => void toggleRepoFilter(repo.id)}
-                              className={[
-                                'flex min-w-0 flex-1 items-center justify-between rounded-md px-2 py-1.5 text-[13px] ui-transition-colors',
-                                isFiltered
-                                  ? 'bg-[var(--accent-subtle)] font-medium text-[var(--text-primary)]'
-                                  : repo.isHidden
-                                    ? 'text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-secondary)]'
-                                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]',
-                              ].join(' ')}
-                              title={`Filter by ${repo.fullName}`}
-                            >
-                              <span className="flex min-w-0 items-center gap-2">
-                                <FolderGit2
-                                  className={[
-                                    'h-3.5 w-3.5 shrink-0',
-                                    isFiltered
-                                      ? 'text-[var(--accent-hover)]'
-                                      : 'text-[var(--text-muted)]',
-                                  ].join(' ')}
-                                />
-                                <span className="truncate">{repo.name}</span>
-                              </span>
-                              <span className="tabular-nums pl-2 text-[13px] text-[var(--text-muted)]">
-                                {repo.openIssueCount}
-                              </span>
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => void toggleRepoHidden(repo.id)}
-                              aria-label={
-                                repo.isHidden
-                                  ? `Unhide ${repo.fullName}`
-                                  : `Mute ${repo.fullName}`
-                              }
-                              title={
-                                repo.isHidden
-                                  ? `Restore ${repo.name} to board`
-                                  : `Mute ${repo.name}`
-                              }
-                              className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-[var(--text-muted)] opacity-0 hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] focus:opacity-100 group-hover:opacity-100 ui-transition-colors"
-                            >
-                              {repo.isHidden ? (
-                                <Eye className="h-3.5 w-3.5" />
-                              ) : (
-                                <EyeOff className="h-3.5 w-3.5" />
-                              )}
-                            </button>
-                          </li>
+                          <SidebarRepoItem
+                            key={repo.id}
+                            repo={repo}
+                            isFiltered={isFiltered}
+                            isRepoSyncFailed={repoSync?.state === 'failed'}
+                            repoSyncError={repoSync?.error ?? null}
+                            onToggleFilter={(repoId) => {
+                              if (activeView !== 'workspace') setActiveView('workspace');
+                              void toggleRepoFilter(repoId);
+                            }}
+                            onToggleHidden={(repoId) => void toggleRepoHidden(repoId)}
+                          />
                         );
                       })}
                     </ul>

@@ -1,0 +1,26 @@
+import { test, expect } from '@playwright/test';
+test('board, selection, AI review, and transfer cancellation', async ({page})=>{
+  const errors:string[]=[]; page.on('pageerror',e=>errors.push(e.message));
+  await page.goto('/');
+  const cards=page.locator('[data-issue-id]'); await expect(cards.first()).toBeVisible();
+  await cards.first().click({modifiers:['Control']});
+  await expect(page.getByRole('region',{name:'Bulk actions'})).toBeVisible();
+  await page.keyboard.press('Escape');
+  await cards.first().click({button:'right'});
+  await page.getByRole('menuitem',{name:/Copy for AI/}).click();
+  await expect(page.getByRole('dialog',{name:'Review AI brief'})).toBeVisible();
+  await expect(page.getByLabel('Markdown brief preview')).toContainText('');
+  await page.getByLabel('Close AI brief dialog').click();
+  await page.locator('[data-issue-id="iss-409"]').click({button:'right'});
+  await page.getByRole('menuitem',{name:/Transfer to another repo/}).click();
+  const transferDialog = page.getByRole('dialog',{name:'Transfer issue to another repository'});
+  await expect(transferDialog).toBeVisible();
+  await expect(transferDialog).toContainText('Other owners (creates copy & closes original)');
+  await transferDialog.getByRole('option',{name:'acme-labs/sync-engine'}).click();
+  await expect(transferDialog).toContainText('Cross-owner move:');
+  await expect(transferDialog).toContainText('Original issue is closed automatically.');
+  await page.getByRole('button',{name:'Cancel',exact:true}).click();
+  await page.getByRole('button',{name:/Today/}).first().click();
+  await expect(page.getByRole('heading',{name:'Today',exact:true})).toBeVisible();
+  expect(errors).toEqual([]);
+});

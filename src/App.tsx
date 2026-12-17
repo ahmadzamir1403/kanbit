@@ -1,3 +1,4 @@
+import { TodayView, WorkflowRuntime } from './components/Workflow';
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { CommandPalette } from './components/CommandPalette';
 import { CreateIssueModal } from './components/CreateIssueModal';
@@ -7,6 +8,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { Sidebar } from './components/Sidebar';
 import { ToastStack } from './components/ToastStack';
 import { TopBar } from './components/TopBar';
+import { WorkspaceDndProvider } from './components/WorkspaceDnd';
 import { resolveBackgroundUrl } from './lib/appearance';
 import { isTauriRuntime, openExternalUrl } from './lib/tauri';
 import { useBoardStore } from './store/boardStore';
@@ -201,7 +203,8 @@ export function App() {
         />
       )}
 
-      <div className="relative z-10 flex h-full w-full min-w-0 overflow-hidden">
+      <WorkspaceDndProvider>
+        <div className="relative z-10 flex h-full w-full min-w-0 overflow-hidden">
         {!isCompactViewport && isSidebarOpen && (
           <div className="relative flex h-full shrink-0">
             <Sidebar />
@@ -251,17 +254,19 @@ export function App() {
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <TopBar />
 
-          <main className="relative flex min-h-0 flex-1 overflow-hidden">
-            <KanbanBoard />
-            <IssueInspector />
-          </main>
+            <main className="relative flex min-h-0 flex-1 overflow-hidden">
+              {activeView === 'today' ? <TodayView /> : <KanbanBoard />}
+              <IssueInspector />
+            </main>
+          </div>
         </div>
-      </div>
+      </WorkspaceDndProvider>
 
       <CreateIssueModal />
       <SettingsModal />
       <CommandPalette />
       <ToastStack />
+      <WorkflowRuntime />
     </div>
   );
 }

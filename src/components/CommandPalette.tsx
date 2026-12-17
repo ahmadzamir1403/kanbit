@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
+  AlarmClock,
   Archive,
+  ArrowRightLeft,
   AtSign,
   Bookmark,
   CircleDot,
   FilterX,
   FolderGit2,
+  GitFork,
   Layers,
   LayoutGrid,
   LayoutList,
@@ -15,10 +18,13 @@ import {
   RefreshCw,
   Search,
   Settings,
+  Sparkles,
+  Sun,
   UserCheck,
   UserX,
 } from 'lucide-react';
 import type { QuickView } from '../lib/types';
+import { useWorkflow } from '../lib/workflow';
 import { useBoardStore } from '../store/boardStore';
 
 interface PaletteEntry {
@@ -51,6 +57,8 @@ export function CommandPalette() {
   const openCreateModal = useBoardStore((s) => s.openCreateModal);
   const openSettingsModal = useBoardStore((s) => s.openSettingsModal);
   const openClosedDrawer = useBoardStore((s) => s.openClosedDrawer);
+  const openSnoozedDrawer = useBoardStore((s) => s.openSnoozedDrawer);
+  const selectedIssueId = useBoardStore((s) => s.selectedIssueId);
   const setCardDisplayMode = useBoardStore((s) => s.setCardDisplayMode);
   const setTheme = useBoardStore((s) => s.setTheme);
   const setActiveView = useBoardStore((s) => s.setActiveView);
@@ -179,6 +187,33 @@ export function CommandPalette() {
         },
       },
       {
+        id: 'action-snoozed',
+        section: 'Actions',
+        label: 'Show snoozed issues',
+        meta: 'Restore early',
+        keywords: 'snoozed issues restore reminder follow up drawer',
+        icon: AlarmClock,
+        onSelect: () => {
+          closeCommandPalette();
+          setActiveView('workspace');
+          openSnoozedDrawer();
+        },
+      },
+      {
+        id: 'action-toggle-dependencies',
+        section: 'Actions',
+        label: 'Toggle dependency connections view',
+        meta: 'Blocks / blocked by',
+        keywords: 'dependencies blocked blockers connections graph view',
+        icon: GitFork,
+        onSelect: () => {
+          closeCommandPalette();
+          setActiveView('workspace');
+          const wf = useWorkflow.getState();
+          wf.setShowDependenciesView(!wf.showDependenciesView);
+        },
+      },
+      {
         id: 'action-clear-filters',
         section: 'Actions',
         label: 'Clear filters',
@@ -239,6 +274,35 @@ export function CommandPalette() {
       },
     ];
 
+    if (selectedIssueId) {
+      entries.unshift(
+        {
+          id: 'action-transfer-selected',
+          section: 'Actions',
+          label: 'Transfer selected issue to another repo',
+          meta: 'Move wrong repo',
+          keywords: 'transfer move wrong repo repository issue',
+          icon: ArrowRightLeft,
+          onSelect: () => {
+            closeCommandPalette();
+            useWorkflow.getState().openTransfer(selectedIssueId);
+          },
+        },
+        {
+          id: 'action-copy-ai-selected',
+          section: 'Actions',
+          label: 'Copy selected issue for AI',
+          meta: 'Markdown brief',
+          keywords: 'copy ai brief markdown context coding assistant',
+          icon: Sparkles,
+          onSelect: () => {
+            closeCommandPalette();
+            useWorkflow.getState().openBrief([selectedIssueId]);
+          },
+        },
+      );
+    }
+
     for (const preset of filterPresets) {
       entries.push({
         id: `action-preset-${preset.id}`,
@@ -261,6 +325,19 @@ export function CommandPalette() {
       { id: 'mentions', label: 'Mentions', icon: AtSign },
     ];
 
+    entries.push({
+      id: 'view-today',
+      section: 'Views',
+      label: 'Today',
+      meta: 'Priorities & follow-ups',
+      keywords: 'view today priorities mentions stale merged pr reminders',
+      icon: Sun,
+      onSelect: () => {
+        closeCommandPalette();
+        setActiveView('today');
+      },
+    });
+
     for (const view of quickViews) {
       entries.push({
         id: `view-${view.id}`,
@@ -271,6 +348,7 @@ export function CommandPalette() {
         icon: view.icon,
         onSelect: () => {
           closeCommandPalette();
+          setActiveView('workspace');
           void setFilter({ quickView: view.id });
         },
       });
@@ -326,6 +404,8 @@ export function CommandPalette() {
     openCreateModal,
     openSettingsModal,
     openClosedDrawer,
+    openSnoozedDrawer,
+    selectedIssueId,
     setCardDisplayMode,
     setTheme,
     setActiveView,

@@ -77,6 +77,20 @@ export interface SubIssueRef {
   htmlUrl?: string | null;
 }
 
+export interface IssueDependencyRef {
+  id: string;
+  repoFullName: string;
+  number: number;
+  title: string;
+  state: IssueState;
+  htmlUrl: string;
+}
+
+export interface IssueDependencies {
+  blocks: IssueDependencyRef[];
+  blockedBy: IssueDependencyRef[];
+}
+
 export interface Issue {
   id: string;
   repoId: string;
@@ -93,6 +107,7 @@ export interface Issue {
   labels: IssueLabel[];
   linkedPrs: LinkedPr[];
   subIssues: SubIssueRef[];
+  dependencies?: IssueDependencies;
   htmlUrl: string;
   createdAt: string;
   updatedAt: string;
@@ -149,6 +164,16 @@ export interface SyncStatusEvent {
   rateLimitTotal: number | null;
 }
 
+export interface RepoSyncProgressEvent {
+  repoId: string | null;
+  repoFullName: string | null;
+  state: 'started' | 'syncing' | 'done' | 'failed';
+  error: string | null;
+  completed: number;
+  total: number;
+  issuesCount: number | null;
+}
+
 export interface SyncConfig {
   mode: SyncMode;
   activeProjectId: string | null;
@@ -165,6 +190,7 @@ export interface SyncReport {
 }
 
 export interface BoardSnapshot {
+  recentComments?: Record<string, IssueComment[]>;
   columns: BoardColumn[];
   issues: Issue[];
   repositories: Repository[];
@@ -198,6 +224,7 @@ export interface IssuePatch {
 export interface OutboxFailedEvent {
   outboxId: number;
   actionType: string;
+  issueId?: string | null;
   error: string;
   rolledBack: boolean;
 }

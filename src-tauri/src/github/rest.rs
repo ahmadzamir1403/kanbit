@@ -13,7 +13,7 @@ use tracing::warn;
 use crate::error::{AppError, AppResult};
 use crate::github::{ConditionalResponse, GitHubClient, GITHUB_API_BASE};
 use crate::models::{
-    Issue, IssueComment, IssueLabel, IssuePatch, IssueState, Repository, UserRef,
+    Issue, IssueComment, IssueDependencies, IssueLabel, IssuePatch, IssueState, Repository, UserRef,
 };
 
 /// Result of validating a GitHub access token via `GET /user`.
@@ -67,6 +67,18 @@ pub struct RestLabel {
     pub description: Option<String>,
 }
 
+#[derive(Debug, Deserialize, Default)]
+pub struct RestIssueDependenciesSummary {
+    #[serde(default)]
+    pub blocked_by: u32,
+    #[serde(default)]
+    pub blocking: u32,
+    #[serde(default)]
+    pub total_blocked_by: u32,
+    #[serde(default)]
+    pub total_blocking: u32,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct RestIssue {
     pub node_id: String,
@@ -86,6 +98,9 @@ pub struct RestIssue {
     pub comments: u32,
     /// Present on Pull Requests returned by GitHub's `/issues` endpoint.
     pub pull_request: Option<serde_json::Value>,
+    /// Explicit GitHub issue dependency summary returned by REST `/issues`.
+    #[serde(default)]
+    pub issue_dependencies_summary: Option<RestIssueDependenciesSummary>,
 }
 
 impl RestIssue {
@@ -126,6 +141,7 @@ impl RestIssue {
                 .collect(),
             linked_prs: Vec::new(),
             sub_issues: Vec::new(),
+            dependencies: IssueDependencies::default(),
             html_url: self.html_url,
             created_at: self.created_at,
             updated_at: self.updated_at,
@@ -619,6 +635,70 @@ impl GitHubClient {
                 description: l.description,
             })
             .collect())
+    }
+
+    /// Lists all labels defined in a repository (`GET /repos/{full_name}/labels`).
+    pub async fn list_repo_labels(
+        &self,
+        token: &str,
+        full_name: &str,
+    ) -> AppResult<Vec<IssueLabel>> {
+        let mut labels = Vec::new();
+        for page in 1..=10 {
+            let url =
+                format!("{GITHUB_API_BASE}/repos/{full_name}/labels?per_page=100&page={page}");
+            let resp = self
+                .http()
+                .get(&url)
+                .header(AUTHORIZATION, Self::auth_header(token)?)
+                .header(ACCEPT, "application/vnd.github+json")
+                .send()
+                .await?;
+
+            let raw: Vec<RestLabel> = self.parse_json_response(resp).await?;
+            let count = raw.len();
+            labels.extend(raw.into_iter().map(|l| IssueLabel {
+                name: l.name,
+                color: l.color,
+                description: l.description,
+            }));
+            if count < 100 {
+                break;
+            }
+        }
+        Ok(labels)
+    }
+
+    /// Creates a repository label (`POST /repos/{full_name}/labels`).
+    pub async fn create_label(
+        &self,
+        token: &str,
+        full_name: &str,
+        name: &str,
+        color: &str,
+        description: Option<&str>,
+    ) -> AppResult<IssueLabel> {
+        let url = format!("{GITHUB_API_BASE}/repos/{full_name}/labels");
+        let mut payload = json!({ "name": name, "color": color });
+        if let Some(desc) = description.filter(|d| !d.trim().is_empty()) {
+            payload["description"] = json!(desc);
+        }
+
+        let resp = self
+            .http()
+            .post(&url)
+            .header(AUTHORIZATION, Self::auth_header(token)?)
+            .header(ACCEPT, "application/vnd.github+json")
+            .json(&payload)
+            .send()
+            .await?;
+
+        let raw: RestLabel = self.parse_json_response(resp).await?;
+        Ok(IssueLabel {
+            name: raw.name,
+            color: raw.color,
+            description: raw.description,
+        })
     }
 
     /// Removes a single label from an issue (`DELETE /repos/{full_name}/issues/{number}/labels/{name}`).

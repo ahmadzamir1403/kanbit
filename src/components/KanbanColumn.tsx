@@ -1,4 +1,5 @@
-import { memo, useMemo } from 'react';
+import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual';
+import { memo, useCallback, useMemo, useRef } from 'react';
 import { useDroppable } from '@dnd-kit/core';
 import { SortableContext, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { Plus } from 'lucide-react';
@@ -11,6 +12,7 @@ export interface KanbanColumnProps {
   column: BoardColumn;
   issues: Issue[];
   cardDisplayMode: CardDisplayMode;
+  activeIssueId?: string | null;
 }
 
 function getColumnIndicatorColor(name: string): string {
@@ -31,7 +33,10 @@ export const KanbanColumn = memo(function KanbanColumn({
   column,
   issues,
   cardDisplayMode,
+  activeIssueId = null,
 }: KanbanColumnProps) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const collapsed = useBoardStore(s => s.collapsedRepos);
   const openCreateModal = useBoardStore((s) => s.openCreateModal);
   const customGroupOrder = useBoardStore((s) => s.repoGroupOrder[column.id]);
 
@@ -79,6 +84,72 @@ export const KanbanColumn = memo(function KanbanColumn({
     [column.id, repoGroups],
   );
 
+  const rows = useMemo(() => {
+    if (cardDisplayMode === 'flat') {
+      return issues.map((issue) => ({
+        key: issue.id,
+        issue,
+        repo: '',
+        group: [] as Issue[],
+        isLastInGroup: true,
+        isCollapsedHeader: false,
+      }));
+    }
+    return repoGroups.flatMap(([repo, group]) => {
+      const isCollapsed = Boolean(collapsed[`${column.id}::${repo}`]);
+      return [
+        {
+          key: `header:${repo}`,
+          issue: null as Issue | null,
+          repo,
+          group,
+          isLastInGroup: isCollapsed,
+          isCollapsedHeader: isCollapsed,
+        },
+        ...(isCollapsed
+          ? []
+          : group.map((issue, idx) => ({
+              key: issue.id,
+              issue,
+              repo,
+              group,
+              isLastInGroup: idx === group.length - 1,
+              isCollapsedHeader: false,
+            }))),
+      ];
+    });
+  }, [issues, repoGroups, cardDisplayMode, collapsed, column.id]);
+
+  const orderedIds = useMemo(
+    () => rows.flatMap((r) => (r.issue ? [r.issue.id] : [])),
+    [rows],
+  );
+
+  const activeRowIndex = useMemo(
+    () => (activeIssueId ? rows.findIndex((r) => r.issue?.id === activeIssueId) : -1),
+    [rows, activeIssueId],
+  );
+
+  const rangeExtractor = useCallback(
+    (range: Parameters<typeof defaultRangeExtractor>[0]) => {
+      const indices = defaultRangeExtractor(range);
+      if (activeRowIndex >= 0 && !indices.includes(activeRowIndex)) {
+        return [...indices, activeRowIndex].sort((a, b) => a - b);
+      }
+      return indices;
+    },
+    [activeRowIndex],
+  );
+
+  const virtual = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: (index) =>
+      rows[index]?.issue ? (cardDisplayMode === 'flat' ? 168 : 96) : 48,
+    getItemKey: (index) => rows[index].key,
+    overscan: 5,
+    rangeExtractor,
+  });
   const indicatorColor = getColumnIndicatorColor(column.name);
 
   return (
@@ -120,7 +191,7 @@ export const KanbanColumn = memo(function KanbanColumn({
       </header>
 
       {/* Column Cards Body */}
-      <div className="min-h-0 flex-1 overflow-y-auto p-3">
+      <div ref={scrollRef} data-column-scroll className="min-h-0 flex-1 overflow-y-auto p-3">
         {issues.length === 0 ? (
           <div
             className={[
@@ -132,25 +203,68 @@ export const KanbanColumn = memo(function KanbanColumn({
           >
             {isOver ? `Drop to move into ${column.name}` : 'No issues in this column'}
           </div>
-        ) : cardDisplayMode === 'grouped' ? (
+        ) : (
           <SortableContext items={sortableGroupIds} strategy={verticalListSortingStrategy}>
-            <div className="space-y-3">
-              {repoGroups.map(([repoFullName, repoIssues]) => (
-                <RepoGroupCard
-                  key={repoFullName}
-                  columnId={column.id}
-                  repoFullName={repoFullName}
-                  issues={repoIssues}
-                />
-              ))}
+            <div style={{ height: virtual.getTotalSize(), position: 'relative' }}>
+              {virtual.getVirtualItems().map((row) => {
+                const item = rows[row.index];
+                if (!item) return null;
+                const isGroupedIssue = cardDisplayMode === 'grouped' && item.issue !== null;
+                const bottomGap =
+                  cardDisplayMode === 'flat'
+                    ? 8
+                    : item.isLastInGroup
+                      ? 10
+                      : 0;
+                return (
+                  <div
+                    key={row.key}
+                    data-index={row.index}
+                    ref={virtual.measureElement}
+                    style={{
+                      position: 'absolute',
+                      top: row.start,
+                      left: 0,
+                      width: '100%',
+                      paddingBottom: bottomGap,
+                    }}
+                  >
+                    {item.issue ? (
+                      isGroupedIssue ? (
+                        <div
+                          className={[
+                            'overflow-hidden border-x border-t border-[var(--border-default)] bg-[var(--bg-surface)]',
+                            item.isLastInGroup
+                              ? 'rounded-b-lg border-b'
+                              : 'border-t-[var(--border-subtle)]',
+                          ].join(' ')}
+                        >
+                          <IssueRow
+                            issue={item.issue}
+                            mode={cardDisplayMode}
+                            orderedIds={orderedIds}
+                          />
+                        </div>
+                      ) : (
+                        <IssueRow
+                          issue={item.issue}
+                          mode={cardDisplayMode}
+                          orderedIds={orderedIds}
+                        />
+                      )
+                    ) : (
+                      <RepoGroupCard
+                        headerOnly
+                        columnId={column.id}
+                        repoFullName={item.repo}
+                        issues={item.group}
+                      />
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </SortableContext>
-        ) : (
-          <div className="space-y-2.5">
-            {issues.map((issue) => (
-              <IssueRow key={issue.id} issue={issue} mode="flat" />
-            ))}
-          </div>
         )}
       </div>
     </section>

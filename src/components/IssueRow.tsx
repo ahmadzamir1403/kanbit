@@ -1,3 +1,5 @@
+import { useWorkflow } from '../lib/workflow';
+import { DependencyBadge } from './Workflow';
 import { memo, useEffect, useRef, useState, type MouseEvent } from 'react';
 import { useDraggable } from '@dnd-kit/core';
 import {
@@ -25,6 +27,7 @@ export interface IssueRowProps {
   issue: Issue;
   mode: CardDisplayMode;
   isOverlay?: boolean;
+  orderedIds?: string[];
 }
 
 function formatRelativeTime(iso: string): string {
@@ -80,8 +83,12 @@ export const IssueRow = memo(function IssueRow({
   issue,
   mode,
   isOverlay = false,
+  orderedIds,
 }: IssueRowProps) {
-  const isSelected = useBoardStore((s) => !isOverlay && s.selectedIssueId === issue.id);
+  const bulkSelected = useWorkflow((s) => s.selected.includes(issue.id));
+  const hasBulkSelection = useWorkflow((s) => s.selected.length > 0);
+  const isSelected =
+    useBoardStore((s) => !isOverlay && s.selectedIssueId === issue.id) || bulkSelected;
   const selectIssue = useBoardStore((s) => s.selectIssue);
   const pinIssue = useBoardStore((s) => s.pinIssue);
   const unpinIssue = useBoardStore((s) => s.unpinIssue);
@@ -120,9 +127,49 @@ export const IssueRow = memo(function IssueRow({
     void hideIssue(issue.id);
   };
 
-  const handleSelect = () => {
+  const handleSelect = (event?: {
+    ctrlKey?: boolean;
+    metaKey?: boolean;
+    shiftKey?: boolean;
+    currentTarget?: EventTarget | null;
+    preventDefault?: () => void;
+  }) => {
     if (isOverlay) return;
+    if (event?.ctrlKey || event?.metaKey || event?.shiftKey) {
+      event.preventDefault?.();
+      const column =
+        event.currentTarget instanceof Element
+          ? event.currentTarget.closest('[aria-label$=" column"]')
+          : null;
+      const ordered =
+        orderedIds ??
+        (column
+          ? Array.from(column.querySelectorAll('[data-issue-id]')).map(
+              (el) => el.getAttribute('data-issue-id')!,
+            )
+          : [issue.id]);
+      useWorkflow.getState().toggle(issue.id, Boolean(event.shiftKey), ordered);
+      return;
+    }
+    useWorkflow
+      .getState()
+      .updatePrivate(
+        issue.id,
+        { reviewedAt: new Date().toISOString() },
+        { title: issue.title, repoFullName: issue.repoFullName, number: issue.number },
+      );
     void selectIssue(issue.id);
+  };
+
+  const handleContextMenu = (event: MouseEvent) => {
+    if (isOverlay) return;
+    event.preventDefault();
+    event.stopPropagation();
+    useWorkflow.getState().openContextMenu({
+      issueId: issue.id,
+      x: event.clientX,
+      y: event.clientY,
+    });
   };
 
   const handleTogglePin = (event: MouseEvent<HTMLButtonElement>) => {
@@ -174,7 +221,11 @@ export const IssueRow = memo(function IssueRow({
     return (
       <article
         ref={setNodeRef}
+        data-issue-id={issue.id}
+        data-repo-full-name={issue.repoFullName}
+        onContextMenu={handleContextMenu}
         {...attributes}
+        aria-pressed={bulkSelected}
         {...listeners}
         onClick={handleSelect}
         onKeyDown={(e) => {
@@ -188,16 +239,32 @@ export const IssueRow = memo(function IssueRow({
           'group relative select-none rounded-lg border px-3.5 py-3 text-left ui-transition-colors',
           isOverlay
             ? 'cursor-grabbing border-[var(--accent-border)] bg-[var(--bg-surface-elevated)] shadow-2xl'
-            : isSelected
-              ? 'cursor-pointer border-[var(--accent-border)] bg-[var(--accent-subtle)]'
-              : 'cursor-grab border-[var(--border-default)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)]',
+            : bulkSelected
+              ? 'cursor-pointer border-[var(--accent)] bg-[var(--accent-subtle)] ring-1 ring-[var(--accent)]/40'
+              : isSelected
+                ? 'cursor-pointer border-[var(--accent-border)] bg-[var(--accent-subtle)]'
+                : 'cursor-grab border-[var(--border-default)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)]',
           isDragging && !isOverlay ? 'opacity-35' : 'opacity-100',
         ].join(' ')}
       >
         {/* Top line: repo, number, timestamp, actions */}
         <div className="mb-2 flex items-center justify-between gap-2.5 text-[13px] text-[var(--text-muted)]">
           <div className="flex min-w-0 items-center gap-1.5">
-            <GripVertical className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] opacity-50 group-hover:opacity-100" />
+            {(bulkSelected || hasBulkSelection) && !isOverlay ? (
+              <span
+                aria-hidden="true"
+                className={[
+                  'flex h-4 w-4 shrink-0 items-center justify-center rounded border text-[10px]',
+                  bulkSelected
+                    ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
+                    : 'border-[var(--border-strong)] bg-[var(--bg-canvas)]',
+                ].join(' ')}
+              >
+                {bulkSelected && <Check className="h-3 w-3" />}
+              </span>
+            ) : (
+              <GripVertical className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] opacity-50 group-hover:opacity-100" />
+            )}
             <CircleDot
               className={[
                 'h-3.5 w-3.5 shrink-0',
@@ -265,6 +332,8 @@ export const IssueRow = memo(function IssueRow({
         <h4 className="text-[14px] font-medium leading-relaxed text-[var(--text-primary)]">
           {issue.title}
         </h4>
+
+        <DependencyBadge issue={issue} />
 
         {/* Labels, Comments & Assignees */}
         {(visibleLabels.length > 0 ||
@@ -434,7 +503,11 @@ export const IssueRow = memo(function IssueRow({
   return (
     <div
       ref={setNodeRef}
+      data-issue-id={issue.id}
+      data-repo-full-name={issue.repoFullName}
+      onContextMenu={handleContextMenu}
       {...attributes}
+      aria-pressed={bulkSelected}
       {...listeners}
       role="button"
       tabIndex={isOverlay ? -1 : 0}
@@ -450,15 +523,31 @@ export const IssueRow = memo(function IssueRow({
         'group relative select-none px-3.5 py-3 text-left ui-transition-colors focus:outline-none',
         isOverlay
           ? 'cursor-grabbing rounded-lg border border-[var(--accent-border)] bg-[var(--bg-surface-elevated)] shadow-2xl'
-          : isSelected
-            ? 'cursor-pointer bg-[var(--accent-subtle)] shadow-[inset_2px_0_0_var(--accent)]'
-            : 'cursor-grab hover:bg-[var(--bg-surface-hover)] focus-visible:bg-[var(--bg-surface-hover)]',
+          : bulkSelected
+            ? 'cursor-pointer bg-[var(--accent-subtle)] shadow-[inset_3px_0_0_var(--accent)]'
+            : isSelected
+              ? 'cursor-pointer bg-[var(--accent-subtle)] shadow-[inset_2px_0_0_var(--accent)]'
+              : 'cursor-grab hover:bg-[var(--bg-surface-hover)] focus-visible:bg-[var(--bg-surface-hover)]',
         isDragging && !isOverlay ? 'opacity-35' : 'opacity-100',
       ].join(' ')}
     >
       <div className="flex items-start gap-2.5">
         <span className="mt-1 flex shrink-0 items-center gap-1">
-          <GripVertical className="h-3.5 w-3.5 text-[var(--text-muted)] opacity-0 group-hover:opacity-75 ui-transition-colors" />
+          {(bulkSelected || hasBulkSelection) && !isOverlay ? (
+            <span
+              aria-hidden="true"
+              className={[
+                'flex h-3.5 w-3.5 items-center justify-center rounded border',
+                bulkSelected
+                  ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
+                  : 'border-[var(--border-strong)] bg-[var(--bg-canvas)]',
+              ].join(' ')}
+            >
+              {bulkSelected && <Check className="h-2.5 w-2.5" />}
+            </span>
+          ) : (
+            <GripVertical className="h-3.5 w-3.5 text-[var(--text-muted)] opacity-0 group-hover:opacity-75 ui-transition-colors" />
+          )}
           <CircleDot
             className={[
               'h-3.5 w-3.5',
@@ -523,6 +612,8 @@ export const IssueRow = memo(function IssueRow({
               </div>
             )}
           </div>
+
+          <DependencyBadge issue={issue} />
 
           {hasSecondaryMeta && (
             <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 text-[12.5px]">

@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS issues (
     assignees_json      TEXT NOT NULL DEFAULT '[]',
     labels_json         TEXT NOT NULL DEFAULT '[]',
     linked_prs_json     TEXT NOT NULL DEFAULT '[]',
+    dependencies_json   TEXT NOT NULL DEFAULT '{"blocks":[],"blockedBy":[]}',
     html_url            TEXT NOT NULL,
     created_at          TEXT NOT NULL,
     updated_at          TEXT NOT NULL,
@@ -133,6 +134,12 @@ fn migrate_issue_comment_columns(conn: &Connection) -> AppResult<()> {
     if !cols.iter().any(|c| c == "seen_comments_count") {
         conn.execute(
             "ALTER TABLE issues ADD COLUMN seen_comments_count INTEGER",
+            [],
+        )?;
+    }
+    if !cols.iter().any(|c| c == "dependencies_json") {
+        conn.execute(
+            "ALTER TABLE issues ADD COLUMN dependencies_json TEXT NOT NULL DEFAULT '{\"blocks\":[],\"blockedBy\":[]}'",
             [],
         )?;
     }

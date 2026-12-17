@@ -28,7 +28,7 @@ import type {
   ToastItem,
 } from '../lib/types';
 
-export type ActiveView = 'workspace' | 'showcase';
+export type ActiveView = 'workspace' | 'showcase' | 'today';
 
 const DEFAULT_FILTER: BoardFilter = {
   search: '',
@@ -278,6 +278,32 @@ let outboxBurstCount = 0;
 let outboxBurstToastIds: string[] = [];
 let outboxBurstResetTimer: number | null = null;
 
+// Coalesce rapid board:updated events during streaming per-repo sync.
+let boardRefreshInFlight = false;
+let boardRefreshQueued = false;
+
+export interface RepoSyncEntry {
+  repoId: string;
+  repoFullName: string;
+  state: 'done' | 'failed';
+  error: string | null;
+  issuesCount: number | null;
+}
+
+export interface RepoSyncProgressState {
+  active: boolean;
+  completed: number;
+  total: number;
+  byRepo: Record<string, RepoSyncEntry>;
+}
+
+const INITIAL_REPO_SYNC_PROGRESS: RepoSyncProgressState = {
+  active: false,
+  completed: 0,
+  total: 0,
+  byRepo: {},
+};
+
 export interface BoardStoreState {
   snapshot: BoardSnapshot;
   auth: AuthState;
@@ -292,9 +318,11 @@ export interface BoardStoreState {
   isCommandPaletteOpen: boolean;
   isClosedDrawerOpen: boolean;
   isHiddenDrawerOpen: boolean;
+  isSnoozedDrawerOpen: boolean;
   isSidebarOpen: boolean;
   sidebarWidth: number;
   inspectorWidth: number;
+  repoSyncProgress: RepoSyncProgressState;
   closedIssues: Issue[];
   isLoadingClosed: boolean;
   hiddenIssues: Issue[];
@@ -335,6 +363,8 @@ export interface BoardStoreState {
   refreshClosedIssues: () => Promise<void>;
   openHiddenDrawer: () => Promise<void>;
   closeHiddenDrawer: () => void;
+  openSnoozedDrawer: () => void;
+  closeSnoozedDrawer: () => void;
   refreshHiddenIssues: () => Promise<void>;
   hideIssue: (issueId: string) => Promise<void>;
   unhideIssue: (issueId: string) => Promise<void>;
@@ -393,9 +423,11 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
   isCommandPaletteOpen: false,
   isClosedDrawerOpen: false,
   isHiddenDrawerOpen: false,
+  isSnoozedDrawerOpen: false,
   isSidebarOpen: initialLayout.isSidebarOpen,
   sidebarWidth: initialLayout.sidebarWidth,
   inspectorWidth: initialLayout.inspectorWidth,
+  repoSyncProgress: INITIAL_REPO_SYNC_PROGRESS,
   closedIssues: [],
   isLoadingClosed: false,
   hiddenIssues: [],
@@ -424,10 +456,63 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
             ...state.snapshot,
             syncStatus: status,
           },
+          repoSyncProgress:
+            status.state === 'idle' || status.state === 'error'
+              ? { ...state.repoSyncProgress, active: false }
+              : state.repoSyncProgress,
         }));
       });
+      void api.onRepoSyncProgress((evt) => {
+        set((state) => {
+          if (evt.state === 'started') {
+            return {
+              repoSyncProgress: {
+                active: true,
+                completed: 0,
+                total: evt.total,
+                byRepo: {},
+              },
+            };
+          }
+          const nextByRepo = { ...state.repoSyncProgress.byRepo };
+          if (evt.repoId && (evt.state === 'done' || evt.state === 'failed')) {
+            nextByRepo[evt.repoId] = {
+              repoId: evt.repoId,
+              repoFullName: evt.repoFullName ?? evt.repoId,
+              state: evt.state,
+              error: evt.error,
+              issuesCount: evt.issuesCount,
+            };
+          }
+          return {
+            repoSyncProgress: {
+              active: evt.completed < evt.total,
+              completed: evt.completed,
+              total: evt.total,
+              byRepo: nextByRepo,
+            },
+          };
+        });
+      });
       void api.onBoardUpdated(() => {
-        void get().refreshSnapshot();
+        if (boardRefreshInFlight) {
+          boardRefreshQueued = true;
+          return;
+        }
+        boardRefreshInFlight = true;
+        const drain = async () => {
+          try {
+            await get().refreshSnapshot();
+          } finally {
+            if (boardRefreshQueued) {
+              boardRefreshQueued = false;
+              void drain();
+            } else {
+              boardRefreshInFlight = false;
+            }
+          }
+        };
+        void drain();
       });
       void api.onOutboxFailed((evt) => {
         get().pushToast({
@@ -480,9 +565,11 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
     }
 
     try {
-      const [auth, snapshot, savedBgUrl] = await Promise.all([
+      // Display cached local SQLite issues immediately before any auth/network work.
+      const cached = await api.getBoardSnapshot(get().filter);
+      set({ snapshot: cached });
+      const [auth, savedBgUrl] = await Promise.all([
         api.authStatus(),
-        api.getBoardSnapshot(get().filter),
         loadCustomBackgroundUrl(),
       ]);
       const prevBgUrl = get().customBackgroundUrl;
@@ -497,6 +584,10 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
       if (nextAppearance !== currentAppearance) {
         saveAppearanceSettings(nextAppearance);
       }
+      const needsSnapshotRequery = auth.username !== cached.currentUser;
+      const snapshot = needsSnapshotRequery
+        ? await api.getBoardSnapshot(get().filter)
+        : cached;
       set({
         auth,
         snapshot,
@@ -531,7 +622,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
           deviceCodePrompt: auth.authenticated ? null : state.deviceCodePrompt,
         }));
         if (!wasAuthenticated && auth.authenticated) {
-          void get().refreshRemoteCatalog();
+          void get().triggerSync();
           void get().refreshClosedIssues();
         }
       } else if (
@@ -778,7 +869,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
   },
 
   openClosedDrawer: async () => {
-    set({ isClosedDrawerOpen: true, isHiddenDrawerOpen: false });
+    set({ isClosedDrawerOpen: true, isHiddenDrawerOpen: false, isSnoozedDrawerOpen: false });
     await get().refreshClosedIssues();
   },
 
@@ -787,12 +878,20 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
   },
 
   openHiddenDrawer: async () => {
-    set({ isHiddenDrawerOpen: true, isClosedDrawerOpen: false });
+    set({ isHiddenDrawerOpen: true, isClosedDrawerOpen: false, isSnoozedDrawerOpen: false });
     await get().refreshHiddenIssues();
   },
 
   closeHiddenDrawer: () => {
     set({ isHiddenDrawerOpen: false });
+  },
+
+  openSnoozedDrawer: () => {
+    set({ isSnoozedDrawerOpen: true, isClosedDrawerOpen: false, isHiddenDrawerOpen: false });
+  },
+
+  closeSnoozedDrawer: () => {
+    set({ isSnoozedDrawerOpen: false });
   },
 
   refreshHiddenIssues: async () => {
@@ -1525,7 +1624,9 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
     try {
       const auth = await api.authImportGhCli();
       set({ auth, deviceCodePrompt: null });
-      await get().refreshRemoteCatalog();
+      // Rust already hydrated repos/projects into SQLite; show them and stream issues immediately.
+      await get().refreshSnapshot();
+      void get().triggerSync();
       void get().refreshClosedIssues();
       get().pushToast({
         kind: 'success',
@@ -1544,7 +1645,8 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
     try {
       const auth = await api.authSetPat(token);
       set({ auth, deviceCodePrompt: null });
-      await get().refreshRemoteCatalog();
+      await get().refreshSnapshot();
+      void get().triggerSync();
       void get().refreshClosedIssues();
       get().pushToast({
         kind: 'success',

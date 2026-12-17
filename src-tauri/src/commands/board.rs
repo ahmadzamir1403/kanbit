@@ -21,13 +21,12 @@ pub async fn get_board_snapshot(
     state: State<'_, AppState>,
     filter: BoardFilter,
 ) -> AppResult<BoardSnapshot> {
-    let auth_state = auth::auth_status(&state.db, &state.github)
-        .await
-        .unwrap_or_default();
+    let username = state.db.with_conn(|conn| queries::get_setting(conn, "auth_state_meta"))
+        .ok().flatten().and_then(|raw| serde_json::from_str::<crate::models::AuthState>(&raw).ok()).and_then(|a| a.username);
     let sync_status = state.sync.current_status();
 
     state.db.with_conn(|conn| {
-        queries::get_board_snapshot(conn, &filter, sync_status, auth_state.username)
+        queries::get_board_snapshot(conn, &filter, sync_status, username)
     })
 }
 

@@ -5,12 +5,15 @@ use chrono::Utc;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tracing::warn;
+use tauri::Emitter;
 
 use crate::db::migrations::DEFAULT_LABEL_BOARD_ID;
 use crate::db::{queries, Database};
 use crate::error::SyncError;
 use crate::github::{ConditionalResponse, GitHubClient};
-use crate::models::{BoardColumn, IssueLabel};
+use crate::models::{
+    BoardColumn, IssueDependencies, IssueLabel, RepoSyncProgressEvent,
+};
 use crate::sync::{StatusBackend, SyncBatch};
 
 /// Converts a Kanban column display name into a normalized `status:*` GitHub label.
@@ -100,7 +103,7 @@ impl StatusBackend for LabelsBackend {
             .with_conn(|conn| queries::list_columns_for_board(conn, DEFAULT_LABEL_BOARD_ID))
     }
 
-    async fn fetch_items(&self, _cursor: Option<&str>) -> Result<SyncBatch, SyncError> {
+    async fn fetch_items(&self, _cursor: Option<&str>, app: Option<&tauri::AppHandle>) -> Result<SyncBatch, SyncError> {
         let columns = self.fetch_columns().await?;
 
         // Refresh repository discovery whenever tracked_repo_ids is empty so newly authorized
@@ -133,18 +136,42 @@ impl StatusBackend for LabelsBackend {
         })?;
 
         let now = Utc::now().to_rfc3339();
+        let total_repos = repos.len();
         let sem = Arc::new(Semaphore::new(8));
         let columns_arc = Arc::new(columns);
+
+        if let Some(handle) = app {
+            let _ = handle.emit(
+                "sync:repo",
+                RepoSyncProgressEvent {
+                    repo_id: None,
+                    repo_full_name: None,
+                    state: "started".to_string(),
+                    error: None,
+                    completed: 0,
+                    total: total_repos,
+                    issues_count: None,
+                },
+            );
+        }
 
         enum RepoFetchOutcome {
             NotModified {
                 repo_id: String,
+                repo_full_name: String,
             },
             Modified {
                 repo_id: String,
+                repo_full_name: String,
                 etag: Option<String>,
                 open_issue_ids: Vec<String>,
+                clear_dep_ids: Vec<String>,
                 issues: Vec<crate::models::Issue>,
+            },
+            Failed {
+                repo_id: String,
+                repo_full_name: String,
+                error: String,
             },
             Skipped,
         }
@@ -168,14 +195,21 @@ impl StatusBackend for LabelsBackend {
                     .fetch_repo_issues(&token, &repo.full_name, existing_etag.as_deref())
                     .await
                 {
-                    Ok(ConditionalResponse::NotModified) => {
-                        RepoFetchOutcome::NotModified { repo_id: repo.id }
-                    }
+                    Ok(ConditionalResponse::NotModified) => RepoFetchOutcome::NotModified {
+                        repo_id: repo.id,
+                        repo_full_name: repo.full_name,
+                    },
                     Ok(ConditionalResponse::Modified { data, etag }) => {
                         let mut open_issue_ids = Vec::with_capacity(data.len());
+                        let mut clear_dep_ids = Vec::new();
                         let mut mapped = Vec::with_capacity(data.len());
                         for rest_issue in data {
                             open_issue_ids.push(rest_issue.node_id.clone());
+                            if let Some(ref summary) = rest_issue.issue_dependencies_summary {
+                                if summary.total_blocked_by == 0 && summary.total_blocking == 0 {
+                                    clear_dep_ids.push(rest_issue.node_id.clone());
+                                }
+                            }
                             let domain_labels: Vec<IssueLabel> = rest_issue
                                 .labels
                                 .iter()
@@ -194,14 +228,20 @@ impl StatusBackend for LabelsBackend {
                         }
                         RepoFetchOutcome::Modified {
                             repo_id: repo.id,
+                            repo_full_name: repo.full_name,
                             etag,
                             open_issue_ids,
+                            clear_dep_ids,
                             issues: mapped,
                         }
                     }
                     Err(err) => {
                         warn!("Skipping repo {}: {err}", repo.full_name);
-                        RepoFetchOutcome::Skipped
+                        RepoFetchOutcome::Failed {
+                            repo_id: repo.id,
+                            repo_full_name: repo.full_name,
+                            error: err.to_string(),
+                        }
                     }
                 }
             });
@@ -209,22 +249,47 @@ impl StatusBackend for LabelsBackend {
 
         let mut issues = Vec::new();
         let mut synced_repos = 0usize;
-        let mut outcomes = Vec::new();
+        let mut completed_repos = 0usize;
         while let Some(joined) = set.join_next().await {
-            if let Ok(outcome) = joined {
-                outcomes.push(outcome);
-            }
-        }
+            let Ok(outcome) = joined else { continue; };
+            completed_repos += 1;
+            let (repo_id, repo_full_name, error, issues_count) = match &outcome {
+                RepoFetchOutcome::Modified {
+                    repo_id,
+                    repo_full_name,
+                    issues: repo_issues,
+                    ..
+                } => (
+                    Some(repo_id.clone()),
+                    Some(repo_full_name.clone()),
+                    None,
+                    Some(repo_issues.len()),
+                ),
+                RepoFetchOutcome::NotModified {
+                    repo_id,
+                    repo_full_name,
+                } => (Some(repo_id.clone()), Some(repo_full_name.clone()), None, None),
+                RepoFetchOutcome::Failed {
+                    repo_id,
+                    repo_full_name,
+                    error,
+                } => (
+                    Some(repo_id.clone()),
+                    Some(repo_full_name.clone()),
+                    Some(error.clone()),
+                    None,
+                ),
+                RepoFetchOutcome::Skipped => (None, None, None, None),
+            };
 
-        // Apply all per-repo sync metadata and missing-closed reconciliation in a single transaction.
-        self.db.with_conn(|conn| {
-            let tx = rusqlite::Transaction::new_unchecked(
-                conn,
-                rusqlite::TransactionBehavior::Immediate,
-            )?;
-            for outcome in outcomes {
+            // Apply per-repo sync metadata, reconciliation, and issue upserts atomically as each repo completes.
+            self.db.with_conn(|conn| {
+                let tx = rusqlite::Transaction::new_unchecked(
+                    conn,
+                    rusqlite::TransactionBehavior::Immediate,
+                )?;
                 match outcome {
-                    RepoFetchOutcome::NotModified { repo_id } => {
+                    RepoFetchOutcome::NotModified { repo_id, .. } => {
                         queries::update_repository_sync_meta(&tx, &repo_id, None, &now)?;
                         synced_repos += 1;
                     }
@@ -232,7 +297,9 @@ impl StatusBackend for LabelsBackend {
                         repo_id,
                         etag,
                         open_issue_ids,
+                        clear_dep_ids,
                         issues: repo_issues,
+                        ..
                     } => {
                         queries::mark_missing_open_issues_closed(&tx, &repo_id, &open_issue_ids)?;
                         queries::update_repository_sync_meta(
@@ -241,16 +308,42 @@ impl StatusBackend for LabelsBackend {
                             etag.as_deref(),
                             &now,
                         )?;
+                        queries::upsert_issues_in_tx(&tx, &repo_issues)?;
+                        if !clear_dep_ids.is_empty() {
+                            let empty_deps = IssueDependencies::default();
+                            for dep_id in &clear_dep_ids {
+                                queries::update_issue_dependencies(&tx, dep_id, &empty_deps)?;
+                            }
+                        }
                         issues.extend(repo_issues);
                         synced_repos += 1;
                     }
-                    RepoFetchOutcome::Skipped => {}
+                    RepoFetchOutcome::Failed { .. } | RepoFetchOutcome::Skipped => {}
                 }
-            }
-            tx.commit()?;
-            Ok(())
-        })?;
+                tx.commit()?;
+                Ok(())
+            })?;
 
+            if let Some(handle) = app {
+                let _ = handle.emit(
+                    "sync:repo",
+                    RepoSyncProgressEvent {
+                        repo_id,
+                        repo_full_name,
+                        state: if error.is_some() {
+                            "failed".to_string()
+                        } else {
+                            "done".to_string()
+                        },
+                        error,
+                        completed: completed_repos,
+                        total: total_repos,
+                        issues_count,
+                    },
+                );
+                let _ = handle.emit("board:updated", ());
+            }
+        }
         Ok(SyncBatch {
             repositories: discovered_repos,
             issues,
