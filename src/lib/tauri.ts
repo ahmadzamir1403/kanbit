@@ -213,6 +213,9 @@ function cloneSnapshot(filter: BoardFilter): BoardSnapshot {
       trackedRepoIds: [...mockSnapshot.syncConfig.trackedRepoIds],
     },
     syncStatus: { ...mockSnapshot.syncStatus },
+    recentComments: Object.fromEntries(
+      Object.entries(mockComments).map(([id, comments]) => [id, comments.slice(-3)]),
+    ),
     currentUser: mockSnapshot.currentUser,
     viewCounts,
   };

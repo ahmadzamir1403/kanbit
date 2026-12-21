@@ -131,3 +131,43 @@ test('workspace animations follow the system motion preference', async ({ page }
   await expect(inspector).toHaveCSS('animation-name', 'none');
   await expect(inspector.locator('.inspector-content')).toHaveCSS('animation-name', 'none');
 });
+
+test('Today and its sidebar count stay personal across board filters', async ({ page }) => {
+  await page.goto('/');
+  const today = page.getByRole('button', { name: /^Today/ });
+  await page.getByPlaceholder(/Filter by title/).fill('multi-currency');
+  await expect(page.locator('[data-issue-id]')).toHaveCount(1);
+  await today.click();
+  const list = page.getByRole('list', { name: 'Today attention items' });
+  await expect(list).toContainText('Created by me');
+  await expect(list).toContainText('Assigned to me');
+  await expect(list).not.toContainText('multi-currency');
+  await expect(today).toHaveText('Today' + await list.getByRole('listitem').count());
+});
+
+test('hover slides the timestamp left to reveal actions on the right in both views', async ({ page }) => {
+  await page.goto('/');
+  for (const mode of ['Grouped', 'Flat']) {
+    await page.getByRole('radio', { name: mode }).click();
+    const card = page.locator('[data-issue-id="iss-409"]');
+    const actions = card.locator('.issue-actions');
+    const time = card.locator('.issue-time');
+    const rightEdgeGap = async () => {
+      const stamp = (await time.boundingBox())!;
+      const tools = (await actions.boundingBox())!;
+      return tools.x + tools.width - (stamp.x + stamp.width);
+    };
+    await expect(actions).toHaveCSS('opacity', '0');
+    await expect.poll(rightEdgeGap).toBeCloseTo(0, 0);
+    await card.hover();
+    await expect(actions).toHaveCSS('opacity', '1');
+    await expect.poll(rightEdgeGap).toBeGreaterThan((await actions.boundingBox())!.width);
+    await page.mouse.move(0, 0);
+    await expect(actions).toHaveCSS('opacity', '0');
+    await expect.poll(rightEdgeGap).toBeCloseTo(0, 0);
+    await card.focus();
+    await page.keyboard.press('Tab');
+    await expect(actions.getByRole('button').first()).toBeFocused();
+    await expect(actions).toHaveCSS('opacity', '1');
+  }
+});

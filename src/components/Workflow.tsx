@@ -1,3 +1,4 @@
+import type { TodayItems } from '../lib/useTodayItems';
 import { CloseDropZone } from './CloseDropZone';
 import { QuickFilterBar } from './QuickFilterBar';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -37,7 +38,6 @@ import {
   buildBrief,
   isIssueSnoozed,
   isReminderDue,
-  todayReasons,
   useWorkflow,
   type TodayReason,
 } from '../lib/workflow';
@@ -2046,6 +2046,9 @@ export function ConnectionsView({ dragging }: { dragging: boolean }) {
 
 function reasonBadgeClass(kind: TodayReason['kind']): string {
   switch (kind) {
+    case 'created':
+    case 'assigned':
+      return 'border-[var(--border-default)] bg-[var(--bg-surface-elevated)] text-[var(--text-secondary)]';
     case 'reminder':
     case 'snooze_ended':
       return 'border-amber-400/40 bg-amber-500/15 text-amber-200';
@@ -2062,93 +2065,10 @@ function reasonBadgeClass(kind: TodayReason['kind']): string {
   }
 }
 
-export function TodayView() {
+export function TodayView({ attentionItems, snoozedItems, hasIssues }: TodayItems) {
   const snapshot = useBoardStore((s) => s.snapshot);
   const selectIssue = useBoardStore((s) => s.selectIssue);
   const selectedIssueId = useBoardStore((s) => s.selectedIssueId);
-  const contexts = useWorkflow((s) => s.contexts);
-  const fields = useWorkflow((s) => s.privateFields);
-
-  const [allIssues, setAllIssues] = useState<Issue[]>(() => snapshot.issues);
-  const [now, setNow] = useState(() => Date.now());
-
-  useEffect(() => {
-    const id = window.setInterval(() => setNow(Date.now()), 30_000);
-    return () => window.clearInterval(id);
-  }, []);
-
-  // Load unfiltered cached issues across all repositories immediately while syncing.
-  useEffect(() => {
-    let active = true;
-    void api
-      .getBoardSnapshot({
-        ...useBoardStore.getState().filter,
-        quickView: 'board',
-        repoIds: [],
-        search: '',
-        labels: [],
-        assignee: null,
-        unassigned: false,
-      })
-      .then((s) => {
-        if (active) setAllIssues(s.issues);
-      })
-      .catch(() => {
-        if (active) setAllIssues(snapshot.issues);
-      });
-    return () => {
-      active = false;
-    };
-  }, [snapshot]);
-
-  const colNames = useMemo(
-    () => new Map(snapshot.columns.map((c) => [c.id, c.name])),
-    [snapshot.columns],
-  );
-
-  const { attentionItems, snoozedItems } = useMemo(() => {
-    const attention: Array<{ issue: Issue; reasons: TodayReason[]; columnName: string }> = [];
-    const snoozed: Array<{ issue: Issue; snoozeUntil: string }> = [];
-
-    for (const issue of allIssues) {
-      if (issue.state !== 'OPEN') continue;
-      const f = fields[issue.id];
-      const columnName = issue.columnId ? (colNames.get(issue.columnId) ?? '') : '';
-      const reasons = todayReasons(
-        issue,
-        { dependencies: issue.dependencies ?? { blocks: [], blockedBy: [] }, linkedPrs: issue.linkedPrs, subIssues: issue.subIssues, comments: snapshot.recentComments?.[issue.id] ?? contexts[issue.id]?.comments ?? [] },
-        f,
-        columnName,
-        snapshot.currentUser,
-        now,
-      );
-      if (reasons.length > 0) {
-        attention.push({ issue, reasons, columnName });
-      }
-      if (isIssueSnoozed(f, now) && f?.snoozeUntil) {
-        snoozed.push({ issue, snoozeUntil: f.snoozeUntil });
-      }
-    }
-
-    const priorityScore = (reasons: TodayReason[]) => {
-      let score = 0;
-      for (const r of reasons) {
-        if (r.kind === 'reminder') score += 50;
-        if (r.kind === 'pinned') score += 30;
-        if (r.kind === 'mention' || r.kind === 'reply') score += 25;
-        if (r.kind === 'unread') score += 20;
-        if (r.kind === 'merged_pr') score += 15;
-        if (r.kind === 'stale') score += 10;
-      }
-      return score;
-    };
-
-    attention.sort((a, b) => priorityScore(b.reasons) - priorityScore(a.reasons));
-    snoozed.sort((a, b) => a.snoozeUntil.localeCompare(b.snoozeUntil));
-
-    return { attentionItems: attention, snoozedItems: snoozed };
-  }, [allIssues, fields, contexts, colNames, snapshot.currentUser, now]);
-
   const isSyncing = snapshot.syncStatus.state === 'syncing';
 
   const handleOpenIssue = (issue: Issue) => {
@@ -2187,12 +2107,12 @@ export function TodayView() {
           <div className="rounded-xl border border-dashed border-[var(--border-default)] bg-[var(--bg-surface)]/40 px-6 py-12 text-center">
             <CheckCircle2 className="mx-auto h-7 w-7 text-[var(--status-open)]" />
             <p className="mt-2.5 text-[14px] font-medium text-[var(--text-primary)]">
-              {allIssues.length === 0
+              {!hasIssues
                 ? 'No cached issues yet'
                 : 'Nothing urgent needs attention right now'}
             </p>
             <p className="mt-1 text-[13px] text-[var(--text-muted)]">
-              Pinned priorities, unread mentions, stale in-progress work, and merged PRs appear here.
+              Your issues, mentions, replies, pins and due reminders appear here.
             </p>
           </div>
         ) : (

@@ -21,7 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import type { QuickView, Repository, ViewCounts } from '../lib/types';
-import { isIssueSnoozed, todayReasons, useWorkflow } from '../lib/workflow';
+import { isIssueSnoozed, useWorkflow } from '../lib/workflow';
 import { useBoardStore } from '../store/boardStore';
 import { getSidebarRepoDropId, useWorkspaceDnd } from './WorkspaceDnd';
 
@@ -38,6 +38,7 @@ const QUICK_VIEWS: Array<{
 ];
 
 interface SidebarProps {
+  todayCount: number;
   isOverlay?: boolean;
   onCloseOverlay?: () => void;
 }
@@ -142,7 +143,7 @@ function SidebarRepoItem({
   );
 }
 
-export function Sidebar({ isOverlay = false, onCloseOverlay }: SidebarProps = {}) {
+export function Sidebar({ todayCount, isOverlay = false, onCloseOverlay }: SidebarProps) {
   const snapshot = useBoardStore((s) => s.snapshot);
   const auth = useBoardStore((s) => s.auth);
   const filter = useBoardStore((s) => s.filter);
@@ -168,29 +169,11 @@ export function Sidebar({ isOverlay = false, onCloseOverlay }: SidebarProps = {}
   const hiddenIssueCount = snapshot.hiddenIssueCount ?? 0;
 
   const privateFields = useWorkflow((s) => s.privateFields);
-  const contexts = useWorkflow((s) => s.contexts);
 
   const snoozedCount = useMemo(() => {
     const now = Date.now();
     return Object.values(privateFields).filter((f) => isIssueSnoozed(f, now)).length;
   }, [privateFields]);
-
-  const todayCount = useMemo(() => {
-    const now = Date.now();
-    const colNames = new Map(snapshot.columns.map((c) => [c.id, c.name]));
-    return snapshot.issues.filter((i) => {
-      if (i.state !== 'OPEN') return false;
-      const reasons = todayReasons(
-        i,
-        contexts[i.id],
-        privateFields[i.id],
-        i.columnId ? (colNames.get(i.columnId) ?? '') : '',
-        snapshot.currentUser,
-        now,
-      );
-      return reasons.length > 0;
-    }).length;
-  }, [snapshot.issues, snapshot.columns, snapshot.currentUser, contexts, privateFields]);
 
   const hiddenRepoCount = useMemo(
     () => snapshot.repositories.filter((r) => r.isHidden).length,

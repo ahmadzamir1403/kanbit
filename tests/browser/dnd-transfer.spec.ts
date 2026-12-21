@@ -246,3 +246,26 @@ test('toolbar drop targets pin immediately and confirm before closing', async ({
     }
   }
 });
+
+test('drag preview trails pointer motion, settles and respects reduced motion', async ({ page }) => {
+  await page.goto('/');
+  const card = page.locator('[data-issue-id="iss-409"]');
+  await expect(card).toBeVisible();
+  for (const reducedMotion of ['no-preference', 'reduce'] as const) {
+    await page.emulateMedia({ reducedMotion });
+    const box = (await card.boundingBox())!;
+    await page.mouse.move(box.x + 35, box.y + 35);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 65, box.y + 35, { steps: 3 });
+    const preview = page.locator('.drag-preview');
+    await expect(preview).toBeVisible();
+    await page.mouse.move(box.x + 190, box.y + 35, { steps: 4 });
+    if (reducedMotion === 'no-preference') {
+      await expect(preview).not.toHaveCSS('transform', 'none');
+    }
+    await expect(preview).toHaveCSS('transform', 'none');
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+    await expect(preview).toHaveCount(0);
+  }
+});

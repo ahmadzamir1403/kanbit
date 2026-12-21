@@ -39,6 +39,8 @@ export interface CardContextMenuState {
 
 export interface TodayReason {
   kind:
+    | 'assigned'
+    | 'created'
     | 'pinned'
     | 'unread'
     | 'mention'
@@ -246,6 +248,14 @@ export function isReminderDue(
   return Number.isFinite(ts) && ts <= now;
 }
 
+// Match a whole GitHub login, excluding email addresses, longer logins and team handles.
+function mentionsLogin(text: string, login: string): boolean {
+  for (const match of text.matchAll(/(?:^|[^\w@])@([\w-]+)(?![\w/-])/g)) {
+    if (match[1].toLowerCase() === login) return true;
+  }
+  return false;
+}
+
 export function todayReasons(
   issue: Issue,
   context: IssueContext | undefined,
@@ -254,6 +264,7 @@ export function todayReasons(
   username: string | null,
   now = Date.now(),
 ): TodayReason[] {
+  if (issue.state !== 'OPEN') return [];
   const reasons: TodayReason[] = [];
   const snoozedNow = isIssueSnoozed(fields, now);
   const reminderDue = isReminderDue(fields, now);
@@ -279,48 +290,43 @@ export function todayReasons(
     reasons.push({ kind: 'pinned', label: 'Pinned priority' });
   }
 
+  const login = username?.trim().toLowerCase();
+  const reviewed = fields?.reviewedAt ? Date.parse(fields.reviewedAt) : 0;
+  if (login) {
+    const created = issue.authorLogin?.toLowerCase() === login;
+    const assigned = issue.assignees.some((a) => a.login.toLowerCase() === login);
+    const comments = context?.comments ?? [];
+    const mentioned = (!reviewed && !created &&
+      (mentionsLogin(issue.title, login) || mentionsLogin(issue.body, login))) ||
+      comments.some((c) =>
+        c.authorLogin.toLowerCase() !== login &&
+        Date.parse(c.createdAt) > reviewed &&
+        mentionsLogin(c.body, login),
+      );
+    if (mentioned) reasons.push({ kind: 'mention', label: 'New mention' });
+
+    const last = comments.at(-1);
+    if (
+      last && last.authorLogin.toLowerCase() !== login &&
+      Date.parse(last.createdAt) > reviewed &&
+      (created || assigned || comments.some((c) => c.authorLogin.toLowerCase() === login))
+    ) {
+      reasons.push({ kind: 'reply', label: `Reply from @${last.authorLogin}` });
+    }
+
+    if (assigned) reasons.push({ kind: 'assigned', label: 'Assigned to me' });
+    else if (created) reasons.push({ kind: 'created', label: 'Created by me' });
+  }
+
+  // Activity can prioritize a personal issue, never qualify an unrelated one.
+  if (!reasons.length) return [];
+
   const newCount = issue.newCommentsCount ?? 0;
   if (issue.hasNewComments && newCount > 0) {
     reasons.push({
       kind: 'unread',
       label: `${newCount} unread ${newCount === 1 ? 'comment' : 'comments'}`,
     });
-  }
-
-  const reviewedTs = fields?.reviewedAt ? Date.parse(fields.reviewedAt) : 0;
-  const userLower = username?.toLowerCase() ?? '';
-  const handle = userLower ? `@${userLower}` : '';
-
-  const unreadComments =
-    context?.comments.filter((c) => {
-      const created = Date.parse(c.createdAt);
-      return Number.isFinite(created) && created > (reviewedTs || Date.parse(issue.createdAt));
-    }) ?? [];
-
-  const mentionedInUnreadComment =
-    Boolean(handle) &&
-    unreadComments.some((c) => c.body.toLowerCase().includes(handle));
-  const mentionedInBodyUnreviewed =
-    Boolean(handle) &&
-    reviewedTs === 0 &&
-    issue.authorLogin?.toLowerCase() !== userLower &&
-    (issue.title.toLowerCase().includes(handle) || issue.body.toLowerCase().includes(handle));
-
-  if (mentionedInUnreadComment || mentionedInBodyUnreviewed) {
-    reasons.push({ kind: 'mention', label: 'New mention' });
-  }
-
-  const lastComment = context?.comments.at(-1);
-  if (
-    lastComment &&
-    userLower &&
-    lastComment.authorLogin.toLowerCase() !== userLower &&
-    (!reviewedTs || Date.parse(lastComment.createdAt) > reviewedTs) &&
-    (issue.authorLogin?.toLowerCase() === userLower ||
-      issue.assignees.some((a) => a.login.toLowerCase() === userLower) ||
-      context?.comments.some((c) => c.authorLogin.toLowerCase() === userLower))
-  ) {
-    reasons.push({ kind: 'reply', label: `Waiting for reply · @${lastComment.authorLogin}` });
   }
 
   const isInProgress =

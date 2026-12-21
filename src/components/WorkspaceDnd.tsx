@@ -21,6 +21,7 @@ import {
   useSensors,
   type CollisionDetection,
   type DragEndEvent,
+  type DragMoveEvent,
   type DragOverEvent,
   type DragStartEvent,
 } from '@dnd-kit/core';
@@ -138,6 +139,63 @@ function isPointOutsideViewport(clientX: number, clientY: number): boolean {
   );
 }
 
+// Apply the spring only to the preview. Dnd-kit still measures the original
+// card and uses the pointer for transfers, pinning and status changes.
+function useIssueInertia() {
+  const preview = useRef<HTMLDivElement>(null);
+  const move = useMemo(() => {
+    let frame = 0;
+    let previousTime = 0;
+    let lastX = 0, lastY = 0;
+    let x = 0, y = 0, vx = 0, vy = 0;
+
+    const reset = () => {
+      cancelAnimationFrame(frame);
+      frame = lastX = lastY = x = y = vx = vy = 0;
+      preview.current?.style.removeProperty('transform');
+    };
+
+    const tick = (time: number) => {
+      const node = preview.current;
+      if (!node) return reset();
+      const dt = Math.min(0.032, Math.max(0, time - previousTime) / 1000);
+      previousTime = time;
+      // Small integration steps keep the spring stable on slower displays.
+      for (let left = dt; left > 0; left -= 0.005) {
+        const step = Math.min(left, 0.005);
+        vx -= (900 * x + 38 * vx) * step;
+        vy -= (900 * y + 38 * vy) * step;
+        x += vx * step;
+        y += vy * step;
+      }
+      if (Math.hypot(x, y, vx / 30, vy / 30) < 0.05) {
+        frame = x = y = vx = vy = 0;
+        node.style.removeProperty('transform');
+        return;
+      }
+      node.style.transform = `translate3d(${x}px, ${y}px, 0) rotate(${-x * 0.21}deg)`;
+      frame = requestAnimationFrame(tick);
+    };
+
+    const onMove = ({ activatorEvent, delta }: DragMoveEvent) => {
+      if (!preview.current || !(activatorEvent instanceof PointerEvent)) return;
+      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      x = Math.max(-20, Math.min(20, x - (delta.x - lastX) * 0.45));
+      y = Math.max(-14, Math.min(14, y - (delta.y - lastY) * 0.45));
+      lastX = delta.x;
+      lastY = delta.y;
+      if (!frame) {
+        previousTime = performance.now();
+        frame = requestAnimationFrame(tick);
+      }
+    };
+    return { onMove, reset };
+  }, []);
+
+  useEffect(() => move.reset, [move]);
+  return { preview, ...move };
+}
+
 export function WorkspaceDndProvider({ children }: { children: ReactNode }) {
   const snapshot = useBoardStore((s) => s.snapshot);
   const cardDisplayMode = useBoardStore((s) => s.cardDisplayMode);
@@ -150,6 +208,7 @@ export function WorkspaceDndProvider({ children }: { children: ReactNode }) {
   const pushToast = useBoardStore((s) => s.pushToast);
   const privateFields = useWorkflow((s) => s.privateFields);
 
+  const inertia = useIssueInertia();
   const [activeIssueId, setActiveIssueId] = useState<string | null>(null);
   const [activeGroup, setActiveGroup] = useState<{
     columnId: string;
@@ -324,6 +383,7 @@ export function WorkspaceDndProvider({ children }: { children: ReactNode }) {
   }, [activeGroup, snapshot.issues, sortedColumns, privateFields]);
 
   const handleDragStart = (event: DragStartEvent) => {
+    inertia.reset();
     const activeData = event.active.data.current;
     setOverTransferTarget(null);
     if (activeData?.type === 'repo-group') {
@@ -387,6 +447,7 @@ export function WorkspaceDndProvider({ children }: { children: ReactNode }) {
   };
 
   const handleDragEnd = (event: DragEndEvent) => {
+    inertia.reset();
     const activeData = event.active.data.current;
     setOverTransferTarget(null);
 
@@ -519,6 +580,7 @@ export function WorkspaceDndProvider({ children }: { children: ReactNode }) {
   };
 
   const handleDragCancel = () => {
+    inertia.reset();
     setActiveGroup(null);
     setOverTransferTarget(null);
     const wasExternalHandled =
@@ -558,6 +620,7 @@ export function WorkspaceDndProvider({ children }: { children: ReactNode }) {
         collisionDetection={workspaceCollisionDetection}
         measuring={{ droppable: { strategy: MeasuringStrategy.Always } }}
         onDragStart={handleDragStart}
+        onDragMove={inertia.onMove}
         onDragOver={handleDragOver}
         onDragEnd={handleDragEnd}
         onDragCancel={handleDragCancel}
@@ -591,7 +654,7 @@ export function WorkspaceDndProvider({ children }: { children: ReactNode }) {
               />
             </div>
           ) : activeIssue && !isDraggingOutside ? (
-            <div className="drag-preview pointer-events-none w-[332px] space-y-1.5">
+            <div ref={inertia.preview} className="drag-preview pointer-events-none w-[332px] space-y-1.5">
               {overTransferTarget && (
                 <div className="inline-flex items-center gap-1.5 rounded-full border border-[var(--accent)] bg-[var(--bg-sidebar)] px-2.5 py-1 text-[12px] font-medium text-[var(--text-primary)] shadow-xl">
                   <ArrowRightLeft className="h-3.5 w-3.5 shrink-0 text-[var(--accent-hover)]" />

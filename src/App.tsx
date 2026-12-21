@@ -1,3 +1,4 @@
+import { useTodayItems } from './lib/useTodayItems';
 import { TodayView, WorkflowRuntime } from './components/Workflow';
 import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { CommandPalette } from './components/CommandPalette';
@@ -19,6 +20,7 @@ const ShowcaseView = lazy(() =>
 );
 
 export function App() {
+  const today = useTodayItems();
   const activeView = useBoardStore((s) => s.activeView);
   const appearance = useBoardStore((s) => s.appearance);
   const customBackgroundUrl = useBoardStore((s) => s.customBackgroundUrl);
@@ -201,7 +203,7 @@ export function App() {
         <div className="relative z-10 flex h-full w-full min-w-0 overflow-hidden">
         {!isCompactViewport && isSidebarOpen && (
           <div className="relative flex h-full shrink-0">
-            <Sidebar />
+            <Sidebar todayCount={today.attentionItems.length} />
             <div
               role="separator"
               aria-orientation="vertical"
@@ -238,6 +240,7 @@ export function App() {
             />
             <div className="sidebar-overlay fixed inset-y-0 left-0 z-40 flex h-full shadow-2xl">
               <Sidebar
+                todayCount={today.attentionItems.length}
                 isOverlay
                 onCloseOverlay={() => setOverlayOpen(false)}
               />
@@ -252,7 +255,7 @@ export function App() {
           />
 
             <main className="relative flex min-h-0 flex-1 overflow-hidden">
-              {activeView === 'today' ? <TodayView /> : <KanbanBoard />}
+              {activeView === 'today' ? <TodayView {...today} /> : <KanbanBoard />}
               <IssueInspector />
             </main>
           </div>

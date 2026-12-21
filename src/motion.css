@@ -28,6 +28,46 @@
   from { scale: .97; rotate: 0deg; }
 }
 
+/* Reserve the full tools width. At rest, align the time with the right
+   edge of that space regardless of button size or timestamp length. */
+@media (hover: hover) {
+  .issue-actions {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .issue-time:has(+ .issue-actions) {
+    position: relative;
+    left: 100%;
+    translate: -100% 0;
+    pointer-events: none;
+  }
+
+  [data-issue-id]:is(:hover, :focus-visible, :has(:focus-visible)) .issue-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  [data-issue-id]:is(:hover, :focus-visible, :has(:focus-visible)) .issue-time {
+    left: 0;
+    translate: 0 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) and (hover: hover) {
+  .issue-actions {
+    transition: opacity 100ms ease-out;
+  }
+
+  [data-issue-id]:hover .issue-actions {
+    transition-delay: 65ms;
+  }
+
+  .issue-time {
+    transition: left 200ms var(--ease-out), translate 200ms var(--ease-out);
+  }
+}
+
 @media (prefers-reduced-motion: no-preference) {
   .issue-alert {
     animation: alert-in 540ms var(--ease-out);

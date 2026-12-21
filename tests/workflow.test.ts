@@ -50,3 +50,39 @@ test('moved-issue migration keeps local follow-ups and can drop stale remote con
   assert.equal(state.contexts['same-old'],undefined);
   useWorkflow.setState({privateFields:{},contexts:{},selected:[],anchor:null,briefIds:[]});
 });
+
+test('Today requires personal involvement before showing activity', () => {
+  const other = {
+    ...issue, authorLogin: 'alex', assignees: [], isPinned: false,
+    body: 'Ask @me-too, @me/team or email someone@me.org',
+    hasNewComments: true, newCommentsCount: 2, updatedAt: '2025-01-01',
+    linkedPrs: [{ ...issue.linkedPrs[0], state: 'MERGED' as const }],
+  };
+  const reasons = (patch: Partial<typeof issue>, login: string | null = 'me') =>
+    todayReasons({ ...other, ...patch }, undefined, undefined, 'In progress', login)
+      .map((reason) => reason.kind);
+  assert.deepEqual(reasons({}), []);
+  assert.deepEqual(reasons({}, null), []);
+  assert.deepEqual(reasons({ state: 'CLOSED', isPinned: true }), []);
+  assert.ok(reasons({ authorLogin: 'ME' }).includes('created'));
+  assert.ok(reasons({ assignees: [{ login: 'Me' }] }).includes('assigned'));
+  assert.ok(reasons({ isPinned: true }).includes('pinned'));
+  assert.ok(reasons({ body: 'Please check, @Me.' }).includes('mention'));
+});
+
+test('Today recognizes direct mentions and replies in a discussion I joined', () => {
+  const other = { ...issue, authorLogin: 'alex', assignees: [], body: '', isPinned: false };
+  const comment = (authorLogin: string, body: string, createdAt: string) =>
+    ({ id: createdAt, authorLogin, body, createdAt, updatedAt: createdAt });
+  const mine = comment('ME', 'Question', '2026-01-01');
+  const reply = comment('alex', 'Answer', '2026-01-02');
+  const kinds = (comments: typeof mine[], reviewedAt?: string) =>
+    todayReasons(other, {
+      comments, dependencies: { blocks: [], blockedBy: [] }, linkedPrs: [], subIssues: [],
+    }, { reviewedAt }, 'Todo', 'me').map((r) => r.kind);
+  assert.deepEqual(kinds([reply]), []);
+  assert.deepEqual(kinds([mine]), []);
+  assert.deepEqual(kinds([mine, reply]), ['reply']);
+  assert.deepEqual(kinds([mine, reply], '2026-01-03'), []);
+  assert.deepEqual(kinds([{ ...reply, body: '(@ME)' }]), ['mention']);
+});

@@ -217,6 +217,56 @@ export const IssueRow = memo(function IssueRow({
     }
   };
 
+  const issueTools = (
+    <div className="ml-auto flex shrink-0 items-center gap-1.5 text-[13px] text-[var(--text-muted)]">
+      <span className="issue-time tabular-nums">{formatRelativeTime(issue.updatedAt)}</span>
+      {!isOverlay && (
+        <div className="issue-actions flex items-center gap-0.5">
+          <button
+            type="button"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => void handleCopyLink(e)}
+            aria-label={`Copy GitHub link for #${issue.number}`}
+            title={copiedLink ? 'Copied!' : 'Copy GitHub link'}
+            className={[
+              'flex h-5 w-5 items-center justify-center rounded ui-transition-colors',
+              copiedLink
+                ? 'text-[var(--status-open)]'
+                : 'text-[var(--text-muted)] hover:bg-[var(--bg-surface-active)] hover:text-[var(--text-primary)]',
+            ].join(' ')}
+          >
+            {copiedLink ? <Check className="h-3 w-3" /> : <Link2 className="h-3 w-3" />}
+          </button>
+          <button
+            type="button"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={handleHide}
+            aria-label={`Hide #${issue.number} locally`}
+            title="Hide locally (does not close on GitHub)"
+            className="flex h-5 w-5 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-surface-active)] hover:text-[var(--text-primary)] ui-transition-colors"
+          >
+            <EyeOff className="h-3 w-3" />
+          </button>
+          <button
+            type="button"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={handleTogglePin}
+            aria-label={issue.isPinned ? `Unpin #${issue.number}` : `Pin #${issue.number}`}
+            title={issue.isPinned ? 'Unpin issue' : 'Pin issue'}
+            className={[
+              'flex h-5 w-5 items-center justify-center rounded ui-transition-colors',
+              issue.isPinned
+                ? 'text-[var(--accent-hover)] hover:bg-[var(--bg-surface-active)]'
+                : 'text-[var(--text-muted)] hover:bg-[var(--bg-surface-active)] hover:text-[var(--text-primary)]',
+            ].join(' ')}
+          >
+            <Pin className="h-3 w-3" />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+
   if (mode === 'flat') {
     const primaryPrs = issue.linkedPrs;
     const progressPct = totalSubs > 0 ? Math.round((closedSubs / totalSubs) * 100) : 0;
@@ -282,55 +332,7 @@ export const IssueRow = memo(function IssueRow({
             <span className="font-mono shrink-0 text-[var(--text-muted)]">#{issue.number}</span>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
-            <span className="tabular-nums text-[13px] text-[var(--text-muted)]">
-              {formatRelativeTime(issue.updatedAt)}
-            </span>
-            {!isOverlay && (
-              <div className="flex items-center gap-0.5">
-                <button
-                  type="button"
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={(e) => void handleCopyLink(e)}
-                  aria-label={`Copy GitHub link for #${issue.number}`}
-                  title={copiedLink ? 'Copied!' : 'Copy GitHub link'}
-                  className={[
-                    'flex h-6 w-6 items-center justify-center rounded ui-transition-colors',
-                    copiedLink
-                      ? 'text-[var(--status-open)]'
-                      : 'text-[var(--text-muted)] opacity-0 hover:bg-[var(--bg-surface-active)] hover:text-[var(--text-primary)] focus:opacity-100 group-hover:opacity-100',
-                  ].join(' ')}
-                >
-                  {copiedLink ? <Check className="h-3.5 w-3.5" /> : <Link2 className="h-3.5 w-3.5" />}
-                </button>
-                <button
-                  type="button"
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={handleHide}
-                  aria-label={`Hide #${issue.number} locally`}
-                  title="Hide locally (does not close on GitHub)"
-                  className="flex h-6 w-6 items-center justify-center rounded text-[var(--text-muted)] opacity-0 hover:bg-[var(--bg-surface-active)] hover:text-[var(--text-primary)] focus:opacity-100 group-hover:opacity-100 ui-transition-colors"
-                >
-                  <EyeOff className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={handleTogglePin}
-                  aria-label={issue.isPinned ? `Unpin #${issue.number}` : `Pin #${issue.number}`}
-                  title={issue.isPinned ? 'Unpin issue' : 'Pin issue'}
-                  className={[
-                    'flex h-6 w-6 items-center justify-center rounded ui-transition-colors',
-                    issue.isPinned
-                      ? 'text-[var(--accent-hover)] hover:bg-[var(--bg-surface-active)]'
-                      : 'text-[var(--text-muted)] opacity-0 hover:bg-[var(--bg-surface-active)] hover:text-[var(--text-primary)] focus:opacity-100 group-hover:opacity-100',
-                  ].join(' ')}
-                >
-                  <Pin className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            )}
-          </div>
+          {issueTools}
         </div>
 
         {/* Title */}
@@ -553,51 +555,7 @@ export const IssueRow = memo(function IssueRow({
         ) : null}
         {newBadge}
         <span className="font-mono">#{issue.number}</span>
-        <span className="ml-auto tabular-nums">{formatRelativeTime(issue.updatedAt)}</span>
-        {!isOverlay && (
-          <div className="flex shrink-0 items-center gap-0.5">
-            <button
-              type="button"
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => void handleCopyLink(e)}
-              aria-label={`Copy GitHub link for #${issue.number}`}
-              title={copiedLink ? 'Copied!' : 'Copy GitHub link'}
-              className={[
-                'flex h-5 w-5 items-center justify-center rounded ui-transition-colors',
-                copiedLink
-                  ? 'text-[var(--status-open)]'
-                  : 'text-[var(--text-muted)] opacity-0 hover:bg-[var(--bg-surface-active)] hover:text-[var(--text-primary)] focus:opacity-100 group-hover:opacity-100',
-              ].join(' ')}
-            >
-              {copiedLink ? <Check className="h-3 w-3" /> : <Link2 className="h-3 w-3" />}
-            </button>
-            <button
-              type="button"
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={handleHide}
-              aria-label={`Hide #${issue.number} locally`}
-              title="Hide locally (does not close on GitHub)"
-              className="flex h-5 w-5 items-center justify-center rounded text-[var(--text-muted)] opacity-0 hover:bg-[var(--bg-surface-active)] hover:text-[var(--text-primary)] focus:opacity-100 group-hover:opacity-100 ui-transition-colors"
-            >
-              <EyeOff className="h-3 w-3" />
-            </button>
-            <button
-              type="button"
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={handleTogglePin}
-              aria-label={issue.isPinned ? `Unpin #${issue.number}` : `Pin #${issue.number}`}
-              title={issue.isPinned ? 'Unpin issue' : 'Pin issue'}
-              className={[
-                'flex h-5 w-5 items-center justify-center rounded ui-transition-colors',
-                issue.isPinned
-                  ? 'text-[var(--accent-hover)] hover:bg-[var(--bg-surface-active)]'
-                  : 'text-[var(--text-muted)] opacity-0 hover:bg-[var(--bg-surface-active)] hover:text-[var(--text-primary)] focus:opacity-100 group-hover:opacity-100',
-              ].join(' ')}
-            >
-              <Pin className="h-3 w-3" />
-            </button>
-          </div>
-        )}
+        {issueTools}
       </div>
       <h4 title={issue.title} className="mt-1 line-clamp-3 text-[15px] font-medium leading-[1.45] [overflow-wrap:anywhere] text-[var(--text-primary)]">
         {issue.title}
