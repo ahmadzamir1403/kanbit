@@ -251,3 +251,15 @@ export async function fileToImageUpload(file: File): Promise<PreparedImageUpload
 
   return { filename, dataBase64, mime };
 }
+
+/** Keep the writing position intact even if the user typed during the upload. */
+export function appendImage(
+  editor: HTMLTextAreaElement,
+  filename: string,
+  url: string,
+  setValue: (value: string) => void,
+) {
+  const end = editor.value.length;
+  editor.setRangeText(`\n![${filename}](${url})`, end, end, 'preserve');
+  setValue(editor.value);
+}

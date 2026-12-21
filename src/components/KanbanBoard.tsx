@@ -1,14 +1,14 @@
+import { ArrowRight, Bell } from 'lucide-react';
+import { isNewIssue } from '../lib/issueReads';
 import { useEffect, useMemo, useState } from 'react';
 import { isIssueSnoozed, useWorkflow } from '../lib/workflow';
 import type { Issue } from '../lib/types';
 import { useBoardStore } from '../store/boardStore';
-import { CloseDropZone } from './CloseDropZone';
 import { CloseIssueModal } from './CloseIssueModal';
 import { ClosedIssuesDrawer } from './ClosedIssuesDrawer';
 import { HiddenIssuesDrawer } from './HiddenIssuesDrawer';
 import { KanbanColumn } from './KanbanColumn';
 import { PinnedBar } from './PinnedBar';
-import { QuickFilterBar } from './QuickFilterBar';
 import { ConnectionsView, SnoozedIssuesDrawer } from './Workflow';
 import { useWorkspaceDnd } from './WorkspaceDnd';
 
@@ -16,10 +16,14 @@ const EMPTY_ISSUES: Issue[] = [];
 
 export function KanbanBoard() {
   const snapshot = useBoardStore((s) => s.snapshot);
+  const reads = useBoardStore((s) => s.issueReads);
+  const markIssuesSeen = useBoardStore((s) => s.markIssuesSeen);
+  const selectIssue = useBoardStore((s) => s.selectIssue);
   const privateFields = useWorkflow((s) => s.privateFields);
   const cardDisplayMode = useBoardStore((s) => s.cardDisplayMode);
   const { activeIssueId, activeIssue, isDraggingOutside } = useWorkspaceDnd();
 
+  const dragging = activeIssue !== null && !isDraggingOutside;
   const [snoozeTick, setSnoozeTick] = useState(() => Date.now());
 
   // Re-evaluate snoozed cards every 30s so expired snoozes automatically return to the board.
@@ -58,15 +62,53 @@ export function KanbanBoard() {
     return map;
   }, [snapshot.issues, sortedColumns, privateFields, snoozeTick]);
 
+  const newIssues = useMemo(
+    () => Array.from(issuesByColumn.values()).flat()
+      .filter((issue) => isNewIssue(reads, issue))
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)),
+    [issuesByColumn, reads],
+  );
+  const latest = newIssues[0];
+
   return (
     <>
       <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
+        {latest && (
+          <section
+            key={latest.id}
+            aria-label="New issues"
+            aria-live="polite"
+            className="issue-alert flex shrink-0 items-center gap-3 border-b border-emerald-400/30 bg-emerald-400/10 px-4 py-2 text-[13px]"
+          >
+            <button
+              type="button"
+              onClick={() => void selectIssue(latest.id)}
+              title={`${latest.repoFullName} #${latest.number} - ${latest.title}`}
+              className="flex min-w-0 flex-1 items-center gap-2 text-left text-emerald-300 hover:text-emerald-200"
+            >
+              <Bell className="h-4 w-4 shrink-0" />
+              <span className="shrink-0 font-semibold">
+                {newIssues.length} new {newIssues.length === 1 ? 'issue' : 'issues'}
+              </span>
+              <span className="truncate text-[var(--text-primary)]">
+                {latest.repoFullName.split('/').at(-1)} #{latest.number} &middot; {latest.title}
+              </span>
+              <ArrowRight className="h-4 w-4 shrink-0" />
+            </button>
+            <button
+              type="button"
+              onClick={() => markIssuesSeen(newIssues)}
+              className="shrink-0 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            >
+              {newIssues.length === 1 ? 'Mark seen' : 'Mark all seen'}
+            </button>
+          </section>
+        )}
         <PinnedBar />
-        <QuickFilterBar />
-        <ConnectionsView />
+        <ConnectionsView dragging={dragging} />
 
         <div className="min-h-0 flex-1 overflow-x-auto overflow-y-hidden px-3 py-3 sm:px-4 sm:py-3.5">
-          <div className="flex h-full min-w-full gap-3.5">
+          <div className="board-columns flex h-full min-w-full gap-3.5">
             {sortedColumns.map((column) => (
               <KanbanColumn
                 key={column.id}
@@ -76,7 +118,6 @@ export function KanbanBoard() {
                 activeIssueId={activeIssueId}
               />
             ))}
-            <CloseDropZone isDragging={activeIssue !== null && !isDraggingOutside} />
           </div>
         </div>
 

@@ -676,11 +676,8 @@ pub fn apply_issue_transfer(
                 params![new_issue_id, hidden_at],
             )?;
         }
-        for comment in &cached_comments {
-            insert_issue_comment(&tx, new_issue_id, comment)?;
-        }
-        // Cached comments are copies of the old issue's comments, so restore the authoritative
-        // counters that `insert_issue_comment` incremented as if they were new local comments.
+        upsert_issue_comments(&tx, new_issue_id, &cached_comments)?;
+        // Restore the previous read position after inserting the transferred issue.
         let seen_after = seen_comments.unwrap_or(migrated.comments_count);
         tx.execute(
             "UPDATE issues SET comments_count = ?1, seen_comments_count = ?2 WHERE id = ?3",
@@ -1267,7 +1264,7 @@ pub fn get_board_snapshot(
 // Issue Comments & Detail
 // ---------------------------------------------------------------------------
 
-pub fn upsert_issue_comments(
+fn upsert_issue_comments(
     conn: &Connection,
     issue_id: &str,
     comments: &[IssueComment],
@@ -1290,6 +1287,46 @@ pub fn upsert_issue_comments(
             ],
         )?;
     }
+    Ok(())
+}
+
+/// Cache remote comments without counting them as new posts. A partial page alone
+/// cannot establish the total, and GitHub does not include pending local replies.
+pub fn cache_remote_comments(
+    conn: &Connection,
+    issue_id: &str,
+    comments: &[IssueComment],
+    total: Option<u32>,
+) -> AppResult<bool> {
+    upsert_issue_comments(conn, issue_id, comments)?;
+    let Some(total) = total else {
+        return Ok(false);
+    };
+    let changed = conn.execute(
+        "UPDATE issues SET comments_count = ?1,
+            seen_comments_count = MIN(COALESCE(seen_comments_count, ?1), ?1)
+         WHERE id = ?2 AND comments_count != ?1
+           AND NOT EXISTS (SELECT 1 FROM issue_comments
+                           WHERE issue_id = ?2 AND id LIKE 'local-comment-%')",
+        params![total, issue_id],
+    )?;
+    Ok(changed > 0)
+}
+
+/// Replace an already-counted optimistic reply with its GitHub counterpart.
+pub fn confirm_issue_comment(
+    conn: &Connection,
+    issue_id: &str,
+    local_id: &str,
+    comment: &IssueComment,
+) -> AppResult<()> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "DELETE FROM issue_comments WHERE id = ?1 AND issue_id = ?2",
+        params![local_id, issue_id],
+    )?;
+    upsert_issue_comments(&tx, issue_id, std::slice::from_ref(comment))?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -2603,11 +2640,34 @@ mod tests {
             assert_eq!(with_new.new_comments_count, 2);
             assert!(with_new.has_new_comments);
 
+            // Repeated syncs of a partial list must preserve the total and unread count.
+            let remote = IssueComment {
+                id: "IC_1".to_string(),
+                author_login: "bob".to_string(),
+                author_avatar_url: None,
+                body: "Reply".to_string(),
+                created_at: "2026-01-01T00:00:00Z".to_string(),
+                updated_at: "2026-01-01T00:00:00Z".to_string(),
+            };
+            for total in [Some(5), None, Some(5)] {
+                let page = std::slice::from_ref(&remote);
+                assert!(!cache_remote_comments(conn, &issue.id, page, total)?);
+            }
+            assert_eq!(list_issue_comments(conn, &issue.id)?.len(), 1);
+            assert_eq!(get_issue_by_id(conn, &issue.id)?.new_comments_count, 2);
+
             // Opening the issue marks comments as read.
             assert!(mark_issue_comments_read(conn, &issue.id, Some(5))?);
             let after_read = get_issue_by_id(conn, &issue.id)?;
             assert_eq!(after_read.new_comments_count, 0);
             assert!(!after_read.has_new_comments);
+
+            // Repair an inflated cache even if the repository sync was unchanged.
+            assert!(cache_remote_comments(conn, &issue.id, &[remote], Some(1))?);
+            assert_eq!(get_issue_by_id(conn, &issue.id)?.comments_count, 1);
+            assert!(cache_remote_comments(conn, &issue.id, &[], Some(5))?);
+            assert_eq!(get_issue_by_id(conn, &issue.id)?.new_comments_count, 4);
+            mark_issue_comments_read(conn, &issue.id, None)?;
 
             // Posting a self comment does not trigger unread badge.
             insert_issue_comment(
@@ -2625,6 +2685,21 @@ mod tests {
             let after_self = get_issue_by_id(conn, &issue.id)?;
             assert_eq!(after_self.comments_count, 6);
             assert!(!after_self.has_new_comments);
+
+            // A refresh during upload, then confirmation, must still count the reply once.
+            assert!(!cache_remote_comments(conn, &issue.id, &[], Some(5))?);
+            let mut posted = list_issue_comments(conn, &issue.id)?
+                .into_iter()
+                .find(|c| c.id == "local-comment-1")
+                .unwrap();
+            posted.id = "IC_2".to_string();
+            confirm_issue_comment(conn, &issue.id, "local-comment-1", &posted)?;
+            let confirmed = get_issue_by_id(conn, &issue.id)?;
+            assert_eq!(confirmed.comments_count, 6);
+            assert_eq!(confirmed.new_comments_count, 0);
+            let cached = list_issue_comments(conn, &issue.id)?;
+            assert_eq!(cached.len(), 2);
+            assert!(cached.iter().any(|c| c.id == "IC_2"));
 
             // If a comment is deleted on GitHub (drops to 4), seen count clamps so a later comment triggers.
             issue.comments_count = 4;

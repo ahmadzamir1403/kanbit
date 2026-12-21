@@ -109,7 +109,7 @@ export function ToastStack() {
             key={toast.id}
             role={toast.kind === 'error' ? 'alert' : 'status'}
             className={[
-              'pointer-events-auto flex items-start gap-2.5 rounded-lg border bg-[var(--bg-surface-elevated)] px-3.5 py-3 shadow-xl',
+              'toast-item pointer-events-auto flex items-start gap-2.5 rounded-lg border bg-[var(--bg-surface-elevated)] px-3.5 py-3 shadow-xl',
               visual.borderClass,
             ].join(' ')}
           >

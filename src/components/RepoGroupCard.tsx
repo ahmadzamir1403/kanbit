@@ -1,3 +1,4 @@
+import { isNewIssue } from '../lib/issueReads';
 import { memo, useMemo } from 'react';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
@@ -5,7 +6,6 @@ import {
   ArrowRightLeft,
   ChevronDown,
   ChevronRight,
-  FolderGit2,
   GripVertical,
   MessageSquare,
 } from 'lucide-react';
@@ -81,6 +81,12 @@ export const RepoGroupCard = memo(function RepoGroupCard({
     return latest;
   }, [issues]);
 
+  const reads = useBoardStore((s) => s.issueReads);
+  const newIssueCount = useMemo(
+    () => issues.filter((issue) => isNewIssue(reads, issue)).length,
+    [issues, reads],
+  );
+
   const newCommentsInGroup = useMemo(
     () => issues.reduce((sum, issue) => sum + (issue.newCommentsCount ?? 0), 0),
     [issues],
@@ -145,10 +151,9 @@ export const RepoGroupCard = memo(function RepoGroupCard({
             ) : (
               <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
             )}
-            <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-            <span className="truncate leading-normal">
-              {owner && <span className="text-[var(--text-muted)]">{owner}/</span>}
-              <span className="font-medium text-[var(--text-primary)]">{repoName}</span>
+            <span title={repoFullName} className="flex min-w-0 leading-normal">
+              {owner && <span className="truncate text-[var(--text-muted)]">{owner}/</span>}
+              <span className="shrink-0 max-w-full truncate font-medium text-[var(--text-primary)]">{repoName}</span>
             </span>
           </button>
         </div>
@@ -168,6 +173,9 @@ export const RepoGroupCard = memo(function RepoGroupCard({
             </span>
           ) : (
             <>
+              {newIssueCount > 0 && (
+                <span className="new-issue-badge">{newIssueCount} new</span>
+              )}
               {newCommentsInGroup > 0 && (
                 <span
                   className="inline-flex items-center gap-1 rounded-full border border-[var(--accent-border)] bg-[var(--accent-subtle)] px-1.5 py-0.5 text-[11.5px] font-medium text-[var(--accent-hover)]"
@@ -177,7 +185,7 @@ export const RepoGroupCard = memo(function RepoGroupCard({
                   <span className="tabular-nums">+{newCommentsInGroup}</span>
                 </span>
               )}
-              {latestUpdatedAt && (
+              {!newIssueCount && latestUpdatedAt && (
                 <span className="tabular-nums">{formatRelativeTime(latestUpdatedAt)}</span>
               )}
               <span className="tabular-nums font-medium text-[var(--text-secondary)]">

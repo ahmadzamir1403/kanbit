@@ -1,5 +1,5 @@
 import { TodayView, WorkflowRuntime } from './components/Workflow';
-import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { CommandPalette } from './components/CommandPalette';
 import { CreateIssueModal } from './components/CreateIssueModal';
 import { IssueInspector } from './components/IssueInspector';
@@ -28,54 +28,47 @@ export function App() {
   const openCommandPalette = useBoardStore((s) => s.openCommandPalette);
   const closeCommandPalette = useBoardStore((s) => s.closeCommandPalette);
   const isSidebarOpen = useBoardStore((s) => s.isSidebarOpen);
-  const setSidebarOpen = useBoardStore((s) => s.setSidebarOpen);
+  const toggleSidebar = useBoardStore((s) => s.toggleSidebar);
+  const inspecting = useBoardStore((s) => Boolean(s.selectedIssueId));
   const sidebarWidth = useBoardStore((s) => s.sidebarWidth);
   const setSidebarWidth = useBoardStore((s) => s.setSidebarWidth);
 
-  const [isCompactViewport, setIsCompactViewport] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.innerWidth < 960 : false,
-  );
+  const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
+  const [overlayOpen, setOverlayOpen] = useState(false);
+  // Keep space for two working columns when an issue is docked.
+  const isCompactViewport = viewportWidth < (inspecting ? 1550 : 1100);
   const [isResizingSidebar, setIsResizingSidebar] = useState(false);
-  const wasCompactRef = useRef(isCompactViewport);
 
-  const resolvedBgUrl = resolveBackgroundUrl(
-    appearance.backgroundPreset,
-    customBackgroundUrl,
-  );
+
+  const resolvedBgUrl = activeView === 'today'
+    ? resolveBackgroundUrl(appearance.backgroundPreset, customBackgroundUrl)
+    : null;
 
   useEffect(() => {
     void init();
   }, [init]);
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
-    if (window.innerWidth < 960) {
-      setSidebarOpen(false);
-    }
-
-    const handleResize = () => {
-      const compact = window.innerWidth < 960;
-      setIsCompactViewport(compact);
-      if (compact && !wasCompactRef.current) {
-        setSidebarOpen(false);
-      }
-      wasCompactRef.current = compact;
-    };
-
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
-  }, [setSidebarOpen]);
+    const resize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener('resize', resize);
+    return () => window.removeEventListener('resize', resize);
+  }, []);
 
   useEffect(() => {
-    if (!isCompactViewport || !isSidebarOpen) return;
-    const handleEsc = (event: KeyboardEvent) => {
+    setOverlayOpen(false);
+  }, [isCompactViewport, activeView]);
+
+  useEffect(() => {
+    if (!overlayOpen) return;
+    const close = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
-        setSidebarOpen(false);
+        event.stopPropagation();
+        setOverlayOpen(false);
       }
     };
-    window.addEventListener('keydown', handleEsc);
-    return () => window.removeEventListener('keydown', handleEsc);
-  }, [isCompactViewport, isSidebarOpen, setSidebarOpen]);
+    window.addEventListener('keydown', close, true);
+    return () => window.removeEventListener('keydown', close, true);
+  }, [overlayOpen]);
 
   const handleSidebarResizeStart = useCallback(
     (event: React.MouseEvent<HTMLDivElement>) => {
@@ -215,7 +208,7 @@ export function App() {
               aria-label="Resize sidebar"
               tabIndex={0}
               onMouseDown={handleSidebarResizeStart}
-              onDoubleClick={() => setSidebarWidth(248)}
+              onDoubleClick={() => setSidebarWidth(200)}
               onKeyDown={(e) => {
                 if (e.key === 'ArrowLeft') {
                   e.preventDefault();
@@ -236,24 +229,27 @@ export function App() {
           </div>
         )}
 
-        {isCompactViewport && isSidebarOpen && (
+        {isCompactViewport && overlayOpen && (
           <>
             <div
               aria-hidden="true"
-              onClick={() => setSidebarOpen(false)}
+              onClick={() => setOverlayOpen(false)}
               className="fixed inset-0 z-30 bg-black/55"
             />
-            <div className="fixed inset-y-0 left-0 z-40 flex h-full shadow-2xl">
+            <div className="sidebar-overlay fixed inset-y-0 left-0 z-40 flex h-full shadow-2xl">
               <Sidebar
                 isOverlay
-                onCloseOverlay={() => setSidebarOpen(false)}
+                onCloseOverlay={() => setOverlayOpen(false)}
               />
             </div>
           </>
         )}
 
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-          <TopBar />
+          <TopBar
+            isSidebarOpen={isCompactViewport ? overlayOpen : isSidebarOpen}
+            toggleSidebar={isCompactViewport ? () => setOverlayOpen((open) => !open) : toggleSidebar}
+          />
 
             <main className="relative flex min-h-0 flex-1 overflow-hidden">
               {activeView === 'today' ? <TodayView /> : <KanbanBoard />}

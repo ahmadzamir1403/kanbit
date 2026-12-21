@@ -726,6 +726,7 @@ impl GitHubClient {
                     }
                   }
                   comments(last: 3) {
+                    totalCount
                     nodes {
                       id
                       body
@@ -804,6 +805,7 @@ impl GitHubClient {
                         issue_id: id.to_string(),
                         dependencies,
                         linked_prs,
+                        comments_count: node["comments"]["totalCount"].as_u64().map(|n| n as u32),
                         recent_comments,
                     });
                 }
@@ -819,6 +821,7 @@ pub struct IssueEnrichment {
     pub issue_id: String,
     pub dependencies: IssueDependencies,
     pub linked_prs: Vec<LinkedPr>,
+    pub comments_count: Option<u32>,
     pub recent_comments: Vec<IssueComment>,
 }
 

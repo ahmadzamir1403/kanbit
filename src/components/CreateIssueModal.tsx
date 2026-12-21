@@ -10,7 +10,7 @@ import {
   type FormEvent,
 } from 'react';
 import { ImagePlus, Loader2, Plus, X } from 'lucide-react';
-import { fileToImageUpload } from '../lib/markdown';
+import { appendImage, fileToImageUpload } from '../lib/markdown';
 import { uploadIssueImage } from '../lib/tauri';
 import { extractErrorMessage, useBoardStore } from '../store/boardStore';
 import { MarkdownContent } from './MarkdownContent';
@@ -27,19 +27,6 @@ function extractFirstImageFile(files: FileList | null | undefined): File | null 
     }
   }
   return null;
-}
-
-function insertAtCursor(
-  textarea: HTMLTextAreaElement | null,
-  currentValue: string,
-  snippet: string,
-): string {
-  if (!textarea) {
-    return currentValue ? `${currentValue}${snippet}` : snippet.trimStart();
-  }
-  const start = textarea.selectionStart ?? currentValue.length;
-  const end = textarea.selectionEnd ?? currentValue.length;
-  return `${currentValue.slice(0, start)}${snippet}${currentValue.slice(end)}`;
 }
 
 export function CreateIssueModal() {
@@ -180,7 +167,8 @@ export function CreateIssueModal() {
   };
 
   const handleUploadImage = async (file: File | null) => {
-    if (!file || isUploadingImage) return;
+    const editor = bodyTextareaRef.current;
+    if (!editor || !file || isUploadingImage) return;
     const targetRepo = availableRepos.find((r) => r.id === repoId);
     if (!targetRepo) {
       pushToast({
@@ -199,8 +187,7 @@ export function CreateIssueModal() {
         prepared.filename,
         prepared.dataBase64,
       );
-      const snippet = `\n![${prepared.filename}](${url})\n`;
-      setBody((prev) => insertAtCursor(bodyTextareaRef.current, prev, snippet));
+      if (editor.isConnected) appendImage(editor, prepared.filename, url, setBody);
     } catch (err) {
       pushToast({
         kind: 'error',
@@ -236,7 +223,7 @@ export function CreateIssueModal() {
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
     const trimmedTitle = title.trim();
-    if (!trimmedTitle || !repoId || isSubmitting) return;
+    if (!trimmedTitle || !repoId || isSubmitting || isUploadingImage) return;
 
     const finalLabels = labelInput.trim()
       ? Array.from(new Set([...labels, labelInput.trim()]))
@@ -383,6 +370,7 @@ export function CreateIssueModal() {
                     type="button"
                     role="radio"
                     aria-checked={bodyTab === 'preview'}
+                    disabled={isUploadingImage}
                     onClick={() => setBodyTab('preview')}
                     className={[
                       'h-full rounded px-2 text-[13px] ui-transition-colors',
@@ -586,7 +574,7 @@ export function CreateIssueModal() {
             </button>
             <button
               type="submit"
-              disabled={!title.trim() || !repoId || isSubmitting}
+              disabled={!title.trim() || !repoId || isSubmitting || isUploadingImage}
               className="inline-flex h-8 items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 text-[13px] font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-50 ui-transition-colors"
             >
               {isSubmitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}

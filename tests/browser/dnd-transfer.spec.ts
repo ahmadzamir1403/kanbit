@@ -146,7 +146,7 @@ test('drop on a cross-owner sidebar repo copies the issue and closes the origina
   ).toBeAttached();
   // The original was pinned, so the pin must follow the new copy (and not dangle on the closed original).
   await expect(
-    page.getByRole('region', { name: 'Pinned issues dropzone' }),
+    page.getByRole('region', { name: 'Pinned issues' }),
   ).toContainText('Fix webhook retry backoff on Stripe invoice bursts');
 
   // Sidebar counts reflect the move.
@@ -199,4 +199,50 @@ test('dropping on another column still moves status without opening the transfer
     ),
   ).toBeAttached();
   expect(errors).toEqual([]);
+});
+
+test('empty columns expand on drag and reveal pin and close targets', async ({ page }) => {
+  await page.goto('/');
+  const card = page.locator('[data-issue-id="iss-409"]');
+  await expect(card).toBeVisible();
+  await page.getByPlaceholder(/Filter by title/).fill('multi-currency');
+  const empty = page.getByLabel('In progress column', { exact: true });
+  await expect(empty).toContainText('No issues');
+  await expect(empty).toHaveCSS('width', '200px');
+  await expect(page.getByText('Drop to pin')).toBeHidden();
+  const source = (await card.boundingBox())!;
+  const target = (await empty.boundingBox())!;
+  await mouseDragStart(page,
+    { x: source.x + 80, y: source.y + 45 },
+    { x: target.x + 100, y: target.y + 80 },
+  );
+  await expect(page.getByText('Drop to pin')).toBeVisible();
+  await expect(page.getByText('Drop to close')).toBeVisible();
+  await expect.poll(async () => (await empty.boundingBox())!.width).toBeGreaterThanOrEqual(380);
+  await page.mouse.up();
+  await expect(empty.locator('[data-issue-id="iss-409"]')).toBeVisible();
+  await expect(page.getByText('Drop to close')).toBeHidden();
+});
+
+test('toolbar drop targets pin immediately and confirm before closing', async ({ page }) => {
+  await page.goto('/');
+  const card = page.locator('[data-issue-id="iss-409"]');
+  await expect(card).toBeVisible();
+  for (const label of ['Drop to pin', 'Drop to close']) {
+    const source = (await card.boundingBox())!;
+    await page.mouse.move(source.x + 80, source.y + 45);
+    await page.mouse.down();
+    await page.mouse.move(source.x + 80, source.y + 25, { steps: 5 });
+    const target = page.getByText(label, { exact: true });
+    await expect(target).toBeVisible();
+    await target.hover();
+    await page.mouse.up();
+    if (label === 'Drop to pin') {
+      await expect(page.getByLabel('Pinned issues', { exact: true })).toContainText('multi-currency');
+    } else {
+      await expect(page.getByRole('dialog', { name: 'Verify issue closure' })).toBeVisible();
+      await page.getByLabel('Cancel issue closure').click();
+      await expect(card).toBeVisible();
+    }
+  }
 });

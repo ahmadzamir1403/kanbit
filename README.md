@@ -8,8 +8,8 @@ No coding tools or zip files needed:
 
 1. Open the [latest release page](https://github.com/ahmadzamir1403/kanbit/releases/latest).
 2. Under **Assets**, download the installer for your OS:
-   - **Windows:** **`Kanbit_0.6.1_x64-setup.exe`** *(recommended — adds Start Menu & Desktop shortcuts automatically)*, or **`Kanbit-windows-x64.exe`** for a single-file portable app.
-   - **macOS (Apple Silicon & Intel):** **`Kanbit_0.6.1_universal.dmg`** (drag `Kanbit.app` into **Applications**).
+   - **Windows:** **`Kanbit_0.7.0_x64-setup.exe`** *(recommended — adds Start Menu & Desktop shortcuts automatically)*, or **`Kanbit-windows-x64.exe`** for a single-file portable app.
+   - **macOS (Apple Silicon & Intel):** **`Kanbit_0.7.0_universal.dmg`** (drag `Kanbit.app` into **Applications**).
 3. Double-click to install and launch.
    - *Windows SmartScreen ("Windows protected your PC"):* click **More info**, then **Run anyway**.
    - *macOS Gatekeeper (first launch):* open Terminal once and run `xattr -cr /Applications/Kanbit.app`, or go to **System Settings → Privacy & Security → Open Anyway**.
@@ -17,7 +17,7 @@ No coding tools or zip files needed:
 
 ### Automatic updates
 
-Installed Windows and macOS builds (v0.6.1 and newer) check GitHub Releases automatically and offer a one-click **Update & restart** prompt. Users on v0.6.0 or earlier need to install v0.6.1 once; after that, future releases update inside the app.
+Installed Windows and macOS builds (v0.6.1 and newer) check GitHub Releases automatically and offer a one-click **Update & restart** prompt. Users on v0.6.0 or earlier need to install the latest version once. Future updates appear inside the app.
 
 The portable `Kanbit-windows-x64.exe` does not self-update. To receive automatic updates, install Kanbit with the setup exe, or replace the portable exe manually when a new release is published.
 
@@ -26,10 +26,12 @@ The portable `Kanbit-windows-x64.exe` does not self-update. To receive automatic
 - **Local-first SQLite cache and outbox:** Reads come directly from a local SQLite database. Drag-and-drop column moves, pins, edits, and comments apply optimistically and sync to GitHub through a persistent outbox queue with automatic retry and rollback.
 - **Dual sync modes:** Reflect board status directly to **GitHub Projects v2** (`Status` single-select field via GraphQL), repository **Labels** (`status:*` via REST), or **Hybrid** mode keeping both in sync.
 - **Multi-repository Kanban workspace:** Organize issues across organizations and repositories in **Grouped by Repo** mode or **Flat Issue Cards** mode with sub-issue progress, linked Pull Request states, and remembered folder collapse state.
-- **Drag-to-pin & verified close:** Drag any issue card into the top pinned strip to pin it without changing status, or drop it into the right-hand **Close issue** lane (with a confirmation dialog and optional closing comment) to close it on GitHub.
-- **Themes & custom backgrounds:** Switch between **Obsidian**, **Cyberpunk**, and **Nature** themes or import your own wallpaper with live blur and dim controls.
+- **New issues** appear in a banner and on cards and repository groups. Open an issue or mark it seen to clear its badge.
+- **Adaptive columns** give active work more space. Empty columns expand when you drag a card over them.
+- **Pin and close** targets appear above the board during a drag. Closing an issue requires confirmation. Browse or reopen issues from the **Closed** drawer.
+- **Themes & custom backgrounds:** Switch between **Obsidian**, **Cyberpunk**, and **Nature** themes or set a custom wallpaper for the Today view.
 - **Mentions and transfers:** Type `@` in descriptions or comments to choose a person. Transfer an issue from the inspector, the card menu, the command palette, or by dragging it onto another repository group or a sidebar repository. Same-owner transfers move the issue itself; cross-owner moves create a copy, link both issues, and close the original after confirmation. Copied and externally dragged links include a trailing space for the next link.
-- **Right-hand issue inspector:** Edit titles and Markdown descriptions inline, switch status columns, update labels and assignees, review sub-issues and linked PRs, and post comments.
+- **Right-hand issue inspector:** Edit titles and Markdown descriptions inline, switch status columns, update labels and assignees, review sub-issues and linked PRs, and post comments. Expand the inspector for a wider reading view.
 - **Command palette (`Ctrl+K`):** Jump directly to any issue, filter by repository, switch themes, toggle display modes, or create a new issue from the keyboard.
 - **Interactive product walkthrough:** Click **Demo** in the sidebar or append `?mode=showcase` to open the choreographed Stageshow walkthrough.
 - **Automatic in-app updates:** Installed builds check GitHub Releases for newer versions and install them through a one-click **Update & restart** prompt, without visiting GitHub or manually downloading an installer.

@@ -582,7 +582,7 @@ export function WorkspaceDndProvider({ children }: { children: ReactNode }) {
 
         <DragOverlay dropAnimation={null}>
           {activeGroup ? (
-            <div className="pointer-events-none w-[332px]">
+            <div className="drag-preview pointer-events-none w-[332px]">
               <RepoGroupCard
                 columnId={activeGroup.columnId}
                 repoFullName={activeGroup.repoFullName}
@@ -591,7 +591,7 @@ export function WorkspaceDndProvider({ children }: { children: ReactNode }) {
               />
             </div>
           ) : activeIssue && !isDraggingOutside ? (
-            <div className="pointer-events-none w-[332px] space-y-1.5">
+            <div className="drag-preview pointer-events-none w-[332px] space-y-1.5">
               {overTransferTarget && (
                 <div className="inline-flex items-center gap-1.5 rounded-full border border-[var(--accent)] bg-[var(--bg-sidebar)] px-2.5 py-1 text-[12px] font-medium text-[var(--text-primary)] shadow-xl">
                   <ArrowRightLeft className="h-3.5 w-3.5 shrink-0 text-[var(--accent-hover)]" />

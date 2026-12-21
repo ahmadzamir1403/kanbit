@@ -271,9 +271,9 @@ export function Sidebar({ isOverlay = false, onCloseOverlay }: SidebarProps = {}
         >
           <span className="flex items-center gap-2 truncate">
             <Search className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">Search workspace...</span>
+            <span className="truncate">Search</span>
           </span>
-          <kbd className="font-mono text-[13px] text-[var(--text-muted)]">Ctrl K</kbd>
+          <kbd className="shrink-0 whitespace-nowrap font-mono text-[13px] text-[var(--text-muted)]">Ctrl K</kbd>
         </button>
       </div>
 

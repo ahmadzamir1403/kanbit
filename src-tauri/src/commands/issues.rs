@@ -12,6 +12,11 @@ use crate::models::{
 };
 use crate::AppState;
 
+// The REST client retrieves only the first page of up to 100 comments.
+fn complete_comment_count(comments: &[IssueComment]) -> Option<u32> {
+    (comments.len() < 100).then_some(comments.len() as u32)
+}
+
 /// Creates the destination copy for a cross-owner transfer. GitHub returns 422 when assignees
 /// or labels are invalid in the destination, so retry with progressively fewer optional fields.
 async fn create_cross_owner_copy(
@@ -71,15 +76,18 @@ pub async fn get_issue_detail(
                 .await
             {
                 let fetched_count = remote_comments.len() as u32;
+                let total = complete_comment_count(&remote_comments);
                 let _ = state.db.with_conn(|conn| {
-                    queries::upsert_issue_comments(conn, &issue_id, &remote_comments)?;
-                    if queries::mark_issue_comments_read(conn, &issue_id, Some(fetched_count))? {
-                        read_state_changed = true;
-                    }
+                    read_state_changed |= queries::cache_remote_comments(
+                        conn, &issue_id, &remote_comments, total,
+                    )?;
+                    read_state_changed |=
+                        queries::mark_issue_comments_read(conn, &issue_id, Some(fetched_count))?;
                     Ok(())
                 });
                 detail.comments = remote_comments;
-                detail.issue.comments_count = detail.issue.comments_count.max(fetched_count);
+                detail.issue.comments_count =
+                    total.unwrap_or_else(|| detail.issue.comments_count.max(fetched_count));
             }
 
             if let Some((owner, repo_name)) = full_name.split_once('/') {
@@ -739,10 +747,7 @@ pub async fn get_issue_context(
     let _ = state.db.with_conn(|conn| {
         queries::update_issue_dependencies(conn, &issue_id, &dependencies)?;
         queries::update_issue_linked_prs(conn, &issue_id, &linked_prs)?;
-        for comment in &comments {
-            queries::insert_issue_comment(conn, &issue_id, comment)?;
-        }
-        Ok(())
+        queries::cache_remote_comments(conn, &issue_id, &comments, complete_comment_count(&comments))
     });
     let _ = app.emit("board:updated", ());
 

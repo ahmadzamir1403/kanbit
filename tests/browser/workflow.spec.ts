@@ -25,3 +25,109 @@ test('board, selection, AI review, and transfer cancellation', async ({page})=>{
   await expect(page.getByTestId('update-notice')).toHaveCount(0);
   expect(errors).toEqual([]);
 });
+
+test('pasting an image keeps the comment and caret above the attachment', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('[data-issue-id]').first().click();
+  const editor = page.getByPlaceholder('Write a public GitHub comment...');
+  await editor.fill('Before after');
+  await editor.evaluate((el: HTMLTextAreaElement) => {
+    el.setSelectionRange(6, 6);
+    const clipboardData = new DataTransfer();
+    clipboardData.items.add(new File(['image'], 'test.png', { type: 'image/png' }));
+    el.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+  });
+  await expect(editor).toHaveValue(/^Before after\n!\[test.png\]\(data:image\/png;/);
+  await page.keyboard.type(' and');
+  await expect(editor).toHaveValue(/^Before and after\n!\[test.png\]/);
+});
+
+test('the board adapts to the inspector without losing the draft', async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1056 });
+  await page.goto('/');
+  const sidebar = page.getByLabel('Workspace navigation');
+  const inspector = page.locator('.issue-inspector');
+  const editor = page.getByLabel('New public GitHub comment');
+  await page.locator('[data-issue-id]').first().click();
+  await expect(sidebar).toHaveCSS('width', '200px');
+  await expect(inspector).toHaveCSS('width', '520px');
+  await expect(inspector.locator('.gh-markdown').first()).toHaveCSS('font-size', '15px');
+  const draft = 'Draft line\n'.repeat(5);
+  const initialHeight = (await editor.boundingBox())!.height;
+  await editor.fill(draft);
+  await expect.poll(async () => (await editor.boundingBox())!.height).toBeGreaterThan(initialHeight);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(sidebar).toBeHidden();
+  await expect(page.getByLabel('Todo column')).toHaveCSS('min-width', '380px');
+  await page.getByLabel('Expand issue inspector').click();
+  await expect(inspector).toHaveCSS('width', '1440px');
+  await page.keyboard.press('Escape');
+  await expect(inspector).toHaveCSS('width', '520px');
+  await expect(editor).toHaveValue(draft);
+  await page.getByRole('button', { name: 'Filters', exact: true }).click();
+  await expect(page.getByLabel('Filter by assignee')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(editor).toHaveValue(draft);
+  await page.getByRole('button', { name: 'Closed', exact: true }).click();
+  await expect(page.getByLabel('Recently closed issues', { exact: true })).toBeVisible();
+  await page.getByLabel('Close recently closed drawer').click();
+  await page.getByLabel('Close issue inspector').click();
+  await expect(sidebar).toBeVisible();
+});
+
+test('new issue indicators follow creation, grouping and opening', async ({ page }) => {
+  await page.goto('/');
+  const banner = page.getByRole('region', { name: 'New issues' });
+  await expect(page.locator('[data-issue-id]').first()).toBeVisible();
+  await expect(banner).toBeHidden();
+  const title = 'Invoice export skips orders paid in two currencies';
+  await page.getByLabel('Create new issue').click();
+  await page.locator('#create-issue-title-input').fill(title);
+  await page.getByRole('button', { name: 'Create issue', exact: true }).click();
+  await expect(banner).toContainText(title);
+  const fresh = page.locator('[data-new-issue="true"]').filter({ hasText: title });
+  await expect(fresh).toBeVisible();
+  const group = page.getByRole('region', { name: 'Utopiaspace/sales-module issues', exact: true }).filter({ hasText: '1 new' }).first();
+  await group.locator('button[aria-expanded]').click();
+  await expect(group).toContainText('1 new');
+  await expect(fresh).toBeHidden();
+  await page.getByRole('radio', { name: 'Flat' }).click();
+  await expect(fresh).toBeVisible();
+  await banner.getByRole('button', { name: /1 new issue/ }).click();
+  await expect(page.locator('.issue-inspector')).toContainText(title);
+  await expect(banner).toBeHidden();
+  await expect(fresh).toHaveCount(0);
+});
+
+test('marking new issues seen persists without clearing unread comments', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(() => localStorage.setItem('kanbit:issue-reads:v1', JSON.stringify({
+    since: Date.now() - 5 * 86400000, seen: {},
+  })));
+  await page.reload();
+  const banner = page.getByRole('region', { name: 'New issues' });
+  await expect(banner).toBeVisible();
+  const unread = page.locator('[data-issue-id] [title*="new comment"]').first();
+  await expect(unread).toBeVisible();
+  await banner.getByText('Mark all seen').click();
+  await expect(banner).toBeHidden();
+  await page.reload();
+  await expect(unread).toBeVisible();
+  await expect(banner).toBeHidden();
+  await expect(page.locator('[data-new-issue="true"]')).toHaveCount(0);
+});
+
+test('workspace animations follow the system motion preference', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.goto('/');
+  await page.locator('[data-issue-id]').first().click();
+  const inspector = page.locator('.issue-inspector');
+  await expect(inspector).toHaveCSS('animation-name', 'panel-in');
+  await page.getByLabel('Expand issue inspector').click();
+  await expect(inspector).toHaveCSS('animation-name', 'pop-in');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect(inspector).toHaveCSS('animation-name', 'none');
+  await page.getByLabel('Restore issue inspector').click();
+  await expect(inspector).toHaveCSS('animation-name', 'none');
+  await expect(inspector.locator('.inspector-content')).toHaveCSS('animation-name', 'none');
+});

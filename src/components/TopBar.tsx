@@ -25,12 +25,10 @@ function formatRelativeSync(iso: string | null): string {
   return `${Math.floor(hrs / 24)}d ago`;
 }
 
-export function TopBar() {
+export function TopBar({ isSidebarOpen, toggleSidebar }: { isSidebarOpen: boolean; toggleSidebar: () => void }) {
   const snapshot = useBoardStore((s) => s.snapshot);
   const filter = useBoardStore((s) => s.filter);
   const cardDisplayMode = useBoardStore((s) => s.cardDisplayMode);
-  const isSidebarOpen = useBoardStore((s) => s.isSidebarOpen);
-  const toggleSidebar = useBoardStore((s) => s.toggleSidebar);
   const setFilter = useBoardStore((s) => s.setFilter);
   const setCardDisplayMode = useBoardStore((s) => s.setCardDisplayMode);
   const triggerSync = useBoardStore((s) => s.triggerSync);

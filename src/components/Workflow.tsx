@@ -1,3 +1,5 @@
+import { CloseDropZone } from './CloseDropZone';
+import { QuickFilterBar } from './QuickFilterBar';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlarmClock,
@@ -1877,7 +1879,7 @@ export function DependencyBadge({ issue }: { issue: Issue }) {
   );
 }
 
-export function ConnectionsView() {
+export function ConnectionsView({ dragging }: { dragging: boolean }) {
   const open = useWorkflow((s) => s.showDependenciesView);
   const setOpen = useWorkflow((s) => s.setShowDependenciesView);
   const issues = useBoardStore((s) => s.snapshot.issues);
@@ -1915,8 +1917,9 @@ export function ConnectionsView() {
   const totalEdges = analysis.blockers.reduce((sum, b) => sum + b.totalOpenBlocks, 0);
 
   return (
-    <div className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/60 px-3 py-1.5 sm:px-4">
-      <div className="flex items-center justify-between gap-2">
+    <>
+      {dragging && <CloseDropZone />}
+      <QuickFilterBar hidden={dragging}>
         <button
           type="button"
           onClick={() => setOpen(!open)}
@@ -1936,24 +1939,19 @@ export function ConnectionsView() {
             </span>
           )}
           {analysis.blockedCardCount > 0 && (
-            <span className="tabular-nums text-[11px] text-[var(--status-warning)]">
+            <span className="hidden tabular-nums text-[12px] text-[var(--status-warning)] @min-[780px]:inline">
               · {analysis.blockedCardCount} blocked
             </span>
           )}
         </button>
 
-        {open && analysis.blockers.length > 0 && (
-          <span className="text-[11.5px] text-[var(--text-muted)]">
-            Sorted by biggest blockers · Click any card to inspect
-          </span>
-        )}
-      </div>
+      </QuickFilterBar>
 
       {open && (
         <div
           role="region"
           aria-label="Visible dependency connections"
-          className="mt-2 max-h-56 overflow-y-auto rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] p-3"
+          className="mx-4 mt-2 max-h-56 shrink-0 overflow-y-auto rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] p-3"
         >
           {analysis.blockers.length === 0 ? (
             <p className="text-[12.5px] text-[var(--text-muted)]">
@@ -2038,7 +2036,7 @@ export function ConnectionsView() {
           )}
         </div>
       )}
-    </div>
+    </>
   );
 }
 
@@ -2339,7 +2337,7 @@ export function SnoozedIssuesDrawer() {
   return (
     <aside
       aria-label="Snoozed issues"
-      className="workspace-glass absolute inset-y-0 right-0 z-30 flex h-full w-full max-w-[min(440px,calc(100vw-24px))] flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-sidebar)] shadow-2xl"
+      className="board-drawer workspace-glass absolute inset-y-0 right-0 z-30 flex h-full w-full max-w-[min(440px,calc(100vw-24px))] flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-sidebar)] shadow-2xl"
     >
       <header className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4">
         <div className="flex min-w-0 items-center gap-2">

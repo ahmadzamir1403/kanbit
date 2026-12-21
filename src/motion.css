@@ -1,0 +1,108 @@
+/* Keep motion on inner elements so virtual rows and drag hitboxes stay put. */
+@keyframes panel-in {
+  from { opacity: 0; translate: var(--panel-offset, 32px) 0; }
+}
+
+@keyframes rise-in {
+  from { opacity: 0; translate: 0 10px; }
+}
+
+@keyframes pop-in {
+  from { opacity: 0; scale: .965; }
+}
+
+@keyframes alert-in {
+  from { opacity: 0; translate: 0 -8px; }
+  35% { background-color: rgb(52 211 153 / 24%); }
+}
+
+@keyframes bell-ring {
+  0%, 100% { rotate: 0deg; }
+  20% { rotate: 20deg; }
+  40% { rotate: -15deg; }
+  60% { rotate: 9deg; }
+  80% { rotate: -5deg; }
+}
+
+@keyframes lift-card {
+  from { scale: .97; rotate: 0deg; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .issue-alert {
+    animation: alert-in 540ms var(--ease-out);
+  }
+
+  .issue-alert button:first-child svg:first-child {
+    transform-origin: 50% 15%;
+    animation: bell-ring 520ms 100ms ease-in-out;
+  }
+
+  .issue-alert button:first-child svg:last-child {
+    transition: translate var(--dur-fast) var(--ease-out);
+  }
+
+  .issue-alert button:first-child:hover svg:last-child {
+    translate: 4px 0;
+  }
+
+  .issue-inspector, .board-drawer, .sidebar-overlay {
+    animation: panel-in 230ms var(--ease-out);
+  }
+
+  .sidebar-overlay { --panel-offset: -28px; }
+  .inspector-expanded { animation: pop-in 220ms var(--ease-out); }
+
+  .inspector-content, .toast-item, .drop-actions {
+    animation: rise-in var(--dur-base) var(--ease-out);
+  }
+
+  .subtask-progress.ui-transition-colors {
+    transition: width 320ms var(--ease-out);
+  }
+
+  .filter-popover, [role="menu"], [role="dialog"] > .workspace-glass {
+    animation: pop-in 170ms var(--ease-out);
+  }
+
+  .filter-popover { transform-origin: top; }
+
+  .board-columns > section[data-empty] {
+    transition: min-width 180ms var(--ease-out), max-width 180ms var(--ease-out),
+      flex-basis 180ms var(--ease-out), border-color var(--dur-fast),
+      background-color var(--dur-fast);
+  }
+
+  .board-columns > [data-empty][data-drop-active] [data-column-scroll] > div,
+  .drop-actions [data-drop-active] svg {
+    animation: rise-in var(--dur-base) var(--ease-out);
+  }
+
+  .drop-actions > div {
+    transition: background-color var(--dur-fast), border-color var(--dur-fast);
+  }
+
+  .drag-preview {
+    rotate: 1.5deg;
+    animation: lift-card 160ms var(--ease-out);
+  }
+
+  [data-issue-id] h4 {
+    transition: translate var(--dur-fast) var(--ease-out);
+  }
+
+  [data-issue-id]:is(:hover, :focus-visible) h4 {
+    translate: 2px 0;
+  }
+
+  :is(.issue-inspector, .board-columns, .issue-alert, .filter-popover) button:enabled {
+    transition-property: scale, opacity, background-color, border-color, color;
+    transition-duration: var(--dur-fast);
+    transition-timing-function: var(--ease-out);
+  }
+
+  :is(.issue-inspector, .board-columns, .issue-alert, .filter-popover) button:enabled:active {
+    scale: .97;
+    transition-duration: 70ms;
+  }
+}

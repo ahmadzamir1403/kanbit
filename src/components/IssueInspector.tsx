@@ -30,6 +30,8 @@ import {
   ImagePlus,
   Link2,
   Loader2,
+  Maximize2,
+  Minimize2,
   Pencil,
   Pin,
   PinOff,
@@ -38,7 +40,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { fileToImageUpload } from '../lib/markdown';
+import { appendImage, fileToImageUpload } from '../lib/markdown';
 import { uploadIssueImage } from '../lib/tauri';
 import type { IssueState, LinkedPr } from '../lib/types';
 import { extractErrorMessage, useBoardStore } from '../store/boardStore';
@@ -107,19 +109,6 @@ function extractFirstImageFile(files: FileList | null | undefined): File | null 
   return null;
 }
 
-function insertAtCursor(
-  textarea: HTMLTextAreaElement | null,
-  currentValue: string,
-  snippet: string,
-): string {
-  if (!textarea) {
-    return currentValue ? `${currentValue}${snippet}` : snippet.trimStart();
-  }
-  const start = textarea.selectionStart ?? currentValue.length;
-  const end = textarea.selectionEnd ?? currentValue.length;
-  return `${currentValue.slice(0, start)}${snippet}${currentValue.slice(end)}`;
-}
-
 export function IssueInspector() {
   const snapshot = useBoardStore((s) => s.snapshot);
   const selectedIssueId = useBoardStore((s) => s.selectedIssueId);
@@ -138,6 +127,7 @@ export function IssueInspector() {
   const addComment = useBoardStore((s) => s.addComment);
   const pushToast = useBoardStore((s) => s.pushToast);
 
+  const [expanded, setExpanded] = useState(false);
   const [isNarrow, setIsNarrow] = useState<boolean>(
     () => typeof window !== 'undefined' && window.innerWidth < 1100,
   );
@@ -216,6 +206,7 @@ export function IssueInspector() {
   }, []);
 
   useEffect(() => {
+    setExpanded(false);
     if (!issue) return;
     setIsEditingTitle(false);
     setDraftTitle(issue.title);
@@ -233,6 +224,7 @@ export function IssueInspector() {
     if (!selectedIssueId) return;
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key !== 'Escape') return;
+      if (useBoardStore.getState().isClosedDrawerOpen) return;
       const wf = useWorkflow.getState();
       if (wf.briefIds.length > 0 || wf.transferIssueId !== null || wf.contextMenu !== null) {
         return;
@@ -246,11 +238,12 @@ export function IssueInspector() {
       ) {
         return;
       }
-      void selectIssue(null);
+      if (expanded) setExpanded(false);
+      else void selectIssue(null);
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [selectedIssueId, selectIssue]);
+  }, [selectedIssueId, selectIssue, expanded]);
 
   const knownLabels = useMemo(() => {
     const names = new Set<string>();
@@ -360,7 +353,7 @@ export function IssueInspector() {
   const handleSubmitComment = async (event?: FormEvent) => {
     event?.preventDefault();
     const trimmed = commentBody.trim();
-    if (!trimmed || isSubmittingComment) return;
+    if (!trimmed || isSubmittingComment || isUploadingCommentImage) return;
     setIsSubmittingComment(true);
     const created = await addComment(issue.id, trimmed);
     setIsSubmittingComment(false);
@@ -371,6 +364,8 @@ export function IssueInspector() {
 
   const handleUploadImage = async (file: File | null, target: 'body' | 'comment') => {
     if (!file) return;
+    const editor = target === 'body' ? bodyTextareaRef.current : commentTextareaRef.current;
+    if (!editor) return;
     if (target === 'body' && isUploadingBodyImage) return;
     if (target === 'comment' && isUploadingCommentImage) return;
 
@@ -387,16 +382,8 @@ export function IssueInspector() {
         prepared.filename,
         prepared.dataBase64,
       );
-      const markdownImage = `\n![${prepared.filename}](${url})\n`;
-      if (target === 'body') {
-        setDraftBody((prev) =>
-          insertAtCursor(bodyTextareaRef.current, prev, markdownImage),
-        );
-      } else {
-        setCommentBody((prev) =>
-          insertAtCursor(commentTextareaRef.current, prev, markdownImage),
-        );
-      }
+      if (!editor.isConnected || useBoardStore.getState().selectedIssueId !== issue.id) return;
+      appendImage(editor, prepared.filename, url, target === 'body' ? setDraftBody : setCommentBody);
     } catch (err) {
       pushToast({
         kind: 'error',
@@ -479,7 +466,7 @@ export function IssueInspector() {
 
   return (
     <>
-      {isNarrow && (
+      {isNarrow && !expanded && (
         <div
           aria-hidden="true"
           onClick={() => void selectIssue(null)}
@@ -489,23 +476,25 @@ export function IssueInspector() {
 
       <aside
         aria-label={`Issue #${issue.number} inspector`}
-        style={!isNarrow ? { width: inspectorWidth } : undefined}
+        style={!expanded && !isNarrow ? { width: inspectorWidth } : undefined}
         className={[
-          'issue-inspector relative flex h-full shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-sidebar)]',
-          isNarrow
-            ? 'fixed inset-y-0 right-0 z-40 w-full max-w-[720px] shadow-2xl'
-            : '',
+          'issue-inspector flex h-full shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-sidebar)]',
+          expanded
+            ? 'inspector-expanded absolute inset-0 z-30'
+            : isNarrow
+              ? 'fixed inset-y-0 right-0 z-40 w-full max-w-[720px] shadow-2xl'
+              : 'relative',
         ].join(' ')}
       >
         {/* Left-edge Resize Handle (wide desktop dock) */}
-        {!isNarrow && (
+        {!isNarrow && !expanded && (
           <div
             role="separator"
             aria-orientation="vertical"
             aria-label="Resize issue inspector"
             title="Drag to resize inspector (double-click to reset)"
             onPointerDown={handleResizePointerDown}
-            onDoubleClick={() => setInspectorWidth(460)}
+            onDoubleClick={() => setInspectorWidth(520)}
             className={[
               'absolute inset-y-0 -left-0.5 z-20 w-1.5 cursor-col-resize ui-transition-colors',
               isResizing
@@ -654,6 +643,15 @@ export function IssueInspector() {
 
           <button
             type="button"
+            onClick={() => setExpanded((value) => !value)}
+            aria-label={expanded ? 'Restore issue inspector' : 'Expand issue inspector'}
+            title={expanded ? 'Restore inspector' : 'Expand inspector'}
+            className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]"
+          >
+            {expanded ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+          </button>
+          <button
+            type="button"
             onClick={() => void selectIssue(null)}
             aria-label="Close issue inspector"
             className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] ui-transition-colors"
@@ -664,7 +662,7 @@ export function IssueInspector() {
       </header>
 
       {/* Scrollable Inspector Body */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5 sm:px-6">
+      <div key={issue.id} className="inspector-content min-h-0 flex-1 overflow-y-auto px-5 py-5 sm:px-6">
         {/* Title (Inline Editable) */}
         <section aria-label="Issue title" className="pb-4">
           {isEditingTitle ? (
@@ -726,9 +724,9 @@ export function IssueInspector() {
         {/* Properties Grid */}
         <section
           aria-label="Issue properties"
-          className="space-y-3 border-t border-[var(--border-subtle)] py-4 text-[13px]"
+          className="issue-properties grid gap-x-4 gap-y-2 border-t border-[var(--border-subtle)] py-3 text-[13px]"
         >
-          <div className="grid grid-cols-[80px_minmax(0,1fr)] items-center gap-3">
+          <div className="col-span-full grid grid-cols-[80px_minmax(0,1fr)] items-center gap-3">
             <span className="text-[var(--text-muted)]">Repository</span>
             <div className="flex min-w-0 items-center justify-between gap-2">
               <span className="truncate text-[var(--text-secondary)]">{issue.repoFullName}</span>
@@ -769,7 +767,7 @@ export function IssueInspector() {
           </div>
 
           {/* Issue State */}
-          <div className="grid grid-cols-[80px_minmax(0,1fr)] items-center gap-3">
+          <div className="flex items-center gap-2">
             <span className="text-[var(--text-muted)]">State</span>
             <div
               role="radiogroup"
@@ -808,11 +806,11 @@ export function IssueInspector() {
           </div>
 
           {/* Assignees Editor */}
-          <div className="grid grid-cols-[80px_minmax(0,1fr)] items-start gap-3">
+          <div className="col-span-full grid grid-cols-[80px_minmax(0,1fr)] items-start gap-3">
             <label htmlFor="inspector-assignee-input" className="pt-1.5 text-[var(--text-muted)]">
               Assignees
             </label>
-            <div className="space-y-1.5">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
               {issue.assignees.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5">
                   {issue.assignees.map((assignee) => (
@@ -869,11 +867,11 @@ export function IssueInspector() {
           </div>
 
           {/* Labels Editor */}
-          <div className="grid grid-cols-[80px_minmax(0,1fr)] items-start gap-3">
+          <div className="col-span-full grid grid-cols-[80px_minmax(0,1fr)] items-start gap-3">
             <label htmlFor="inspector-label-input" className="pt-1.5 text-[var(--text-muted)]">
               Labels
             </label>
-            <div className="space-y-1.5">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
               {visibleLabels.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5">
                   {visibleLabels.map((label) => (
@@ -954,6 +952,7 @@ export function IssueInspector() {
                 type="button"
                 role="radio"
                 aria-checked={bodyMode === 'preview'}
+                disabled={isUploadingBodyImage}
                 onClick={() => setBodyMode('preview')}
                 className={[
                   'h-full rounded px-2 text-[13px] ui-transition-colors',
@@ -1082,7 +1081,7 @@ export function IssueInspector() {
 
             <div className="mb-3 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-surface-active)]">
               <div
-                className="h-full rounded-full bg-[var(--status-open)] ui-transition-colors"
+                className="subtask-progress h-full rounded-full bg-[var(--status-open)] ui-transition-colors"
                 style={{ width: `${subProgressPct}%` }}
               />
             </div>
@@ -1262,7 +1261,7 @@ export function IssueInspector() {
           placeholder="Write a public GitHub comment..."
           aria-label="New public GitHub comment"
           className={[
-            'w-full resize-none rounded-md border bg-[var(--bg-surface)] px-2.5 py-2 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none ui-transition-colors',
+            'block max-h-[25vh] min-h-[62px] w-full resize-none rounded-md border bg-[var(--bg-surface)] px-2.5 py-2 text-[15px] leading-[1.5] [field-sizing:content] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none ui-transition-colors',
             isDraggingCommentImage
               ? 'border-[var(--accent)] bg-[var(--accent-subtle)]'
               : 'border-[var(--border-default)]',

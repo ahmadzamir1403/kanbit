@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./motion.css";
 
 :root,
 [data-theme='obsidian'] {
@@ -22,7 +23,7 @@
   /* Text hierarchy (WCAG AA compliant over dark surfaces) */
   --text-primary: #eef2f7;
   --text-secondary: #a8b3c2;
-  --text-muted: #8490a0;
+  --text-muted: #9ba9bb;
 
   /* Single deliberate accent */
   --accent: #3b82f6;
@@ -335,11 +336,20 @@
 .issue-inspector {
   background: var(--bg-inspector);
   backdrop-filter: none;
+  container-type: inline-size;
+}
+@container (min-width: 460px) {
+  .issue-properties {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+}
+.inspector-expanded > :is(header, div, form) {
+  padding-inline: max(24px, (100% - 760px) / 2);
 }
 .issue-inspector .gh-markdown {
-  max-width: 72ch;
-  font-size: 13px;
-  line-height: 1.7;
+  max-width: 76ch;
+  font-size: 15px;
+  line-height: 1.6;
   overflow-wrap: anywhere;
 }
 .issue-inspector .gh-markdown h1 { font-size: 1.45em; }
@@ -356,3 +366,21 @@
 .issue-inspector .gh-markdown table { display: block; overflow-x: auto; border-collapse: collapse; }
 .issue-inspector .gh-markdown th,
 .issue-inspector .gh-markdown td { padding: .45rem .7rem; border: 1px solid var(--border-default); }
+
+.new-issue-badge {
+  flex-shrink: 0;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #6ee7b7;
+  color: #052e23;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.25;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+}
+
+[data-new-issue='true']:not([aria-pressed='true']) {
+  box-shadow: inset 3px 0 #34d399;
+  background-image: linear-gradient(90deg, #34d39916, transparent 90%);
+}

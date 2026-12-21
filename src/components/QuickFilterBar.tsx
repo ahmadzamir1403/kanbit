@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode, type FormEvent } from 'react';
 import {
-  Bookmark,
+  CheckCircle2,
+  SlidersHorizontal,
   Check,
   ChevronDown,
   Plus,
@@ -18,7 +19,12 @@ interface LabelMeta {
   count: number;
 }
 
-const MAX_INLINE_LABELS = 8;
+const LABEL_VISIBILITY = [
+  '@min-[112px]/labels:inline-flex',
+  '@min-[230px]/labels:inline-flex',
+  '@min-[348px]/labels:inline-flex',
+  '@min-[466px]/labels:inline-flex',
+];
 
 function normalizeHex(color: string): string {
   const cleaned = color.replace(/^#/, '').trim();
@@ -28,7 +34,8 @@ function normalizeHex(color: string): string {
   return '#8490a0';
 }
 
-export function QuickFilterBar() {
+export function QuickFilterBar({ children, hidden }: { children: ReactNode; hidden: boolean }) {
+  const openClosedDrawer = useBoardStore((s) => s.openClosedDrawer);
   const snapshot = useBoardStore((s) => s.snapshot);
   const filter = useBoardStore((s) => s.filter);
   const filterPresets = useBoardStore((s) => s.filterPresets);
@@ -70,6 +77,7 @@ export function QuickFilterBar() {
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        event.stopPropagation();
         setMoreLabelsOpen(false);
         setPresetsOpen(false);
         setIsNamingPreset(false);
@@ -77,10 +85,10 @@ export function QuickFilterBar() {
     };
 
     document.addEventListener('mousedown', handlePointerDown);
-    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keydown', handleKeyDown, true);
     return () => {
       document.removeEventListener('mousedown', handlePointerDown);
-      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keydown', handleKeyDown, true);
     };
   }, [moreLabelsOpen, presetsOpen]);
 
@@ -141,34 +149,13 @@ export function QuickFilterBar() {
     return list;
   }, [snapshot.issues, filter.labels, filter.assignee, filter.unassigned, filter.search]);
 
-  const { inlineLabels, overflowLabels } = useMemo(() => {
-    const activeSet = new Set(filter.labels);
-    const chosen: LabelMeta[] = [];
-    const chosenNames = new Set<string>();
-
-    // Keep top labels by frequency, ensuring active labels are always reachable
-    for (const lbl of allLabels) {
-      if (chosen.length >= MAX_INLINE_LABELS) break;
-      chosen.push(lbl);
-      chosenNames.add(lbl.name);
-    }
-
-    for (const lbl of allLabels) {
-      if (activeSet.has(lbl.name) && !chosenNames.has(lbl.name)) {
-        chosen.push(lbl);
-        chosenNames.add(lbl.name);
-      }
-    }
-
-    const overflow = allLabels.filter((lbl) => !chosenNames.has(lbl.name));
-    return { inlineLabels: chosen, overflowLabels: overflow };
-  }, [allLabels, filter.labels]);
-
-  const filteredOverflowLabels = useMemo(() => {
-    const q = labelQuery.trim().toLowerCase();
-    if (!q) return overflowLabels;
-    return overflowLabels.filter((lbl) => lbl.name.toLowerCase().includes(q));
-  }, [overflowLabels, labelQuery]);
+  const inlineLabels = [
+    ...allLabels.filter((label) => filter.labels.includes(label.name)),
+    ...allLabels.filter((label) => !filter.labels.includes(label.name)),
+  ].slice(0, LABEL_VISIBILITY.length);
+  const filteredLabels = allLabels.filter((label) =>
+    label.name.toLowerCase().includes(labelQuery.trim().toLowerCase()),
+  );
 
   const assigneeOptions = useMemo(() => {
     if (snapshot.currentUser) {
@@ -207,12 +194,13 @@ export function QuickFilterBar() {
   return (
     <section
       aria-label="Quick filters"
-      className="workspace-glass relative z-20 flex min-w-0 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-3 py-1.5 sm:px-4"
+      hidden={hidden}
+      className="workspace-glass @container relative z-20 flex min-h-[45px] min-w-0 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-3 py-1.5 sm:px-4"
     >
-      {/* Left: Scrollable Single-Row Label Toggles + More Labels Dropdown */}
-      <div className="flex min-w-0 flex-1 items-center gap-1.5">
-        <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto py-0.5">
-          {inlineLabels.map((lbl) => {
+      {/* Show popular labels only when there is room for them. */}
+      <div className="flex min-w-[120px] flex-1 items-center gap-1.5">
+        <div className="@container/labels flex min-w-0 flex-1 items-center gap-1.5 py-0.5">
+          {inlineLabels.map((lbl, index) => {
             const isActive = filter.labels.includes(lbl.name);
             return (
               <button
@@ -221,7 +209,8 @@ export function QuickFilterBar() {
                 aria-pressed={isActive}
                 onClick={() => void toggleLabelFilter(lbl.name)}
                 className={[
-                  'inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-[13px] ui-transition-colors',
+                  'hidden h-7 min-w-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-[13px] ui-transition-colors',
+                  LABEL_VISIBILITY[index],
                   isActive
                     ? 'border-[var(--accent-border)] bg-[var(--accent-subtle)] font-medium text-[var(--text-primary)]'
                     : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]',
@@ -232,14 +221,14 @@ export function QuickFilterBar() {
                   style={{ backgroundColor: normalizeHex(lbl.color) }}
                   aria-hidden="true"
                 />
-                <span>{lbl.name}</span>
+                <span className="truncate" title={lbl.name}>{lbl.name}</span>
               </button>
             );
           })}
         </div>
 
-        {overflowLabels.length > 0 && (
-          <div ref={moreLabelsRef} className="relative shrink-0">
+        {allLabels.length > 0 && (
+          <div ref={moreLabelsRef} className="relative order-first shrink-0">
             <button
               type="button"
               aria-expanded={moreLabelsOpen}
@@ -251,15 +240,16 @@ export function QuickFilterBar() {
               className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[13px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] ui-transition-colors"
             >
               <Tag className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-              <span>More labels</span>
+              <span>Labels</span>
+              {filter.labels.length > 0 && <span className="h-2 w-2 rounded-full bg-[var(--accent)]" />}
               <span className="tabular-nums text-[var(--text-muted)]">
-                ({overflowLabels.length})
+                ({allLabels.length})
               </span>
               <ChevronDown className="h-3.5 w-3.5 text-[var(--text-muted)]" />
             </button>
 
             {moreLabelsOpen && (
-              <div className="workspace-glass absolute left-0 top-full z-40 mt-1.5 w-[248px] overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-sidebar)] shadow-2xl">
+              <div className="filter-popover workspace-glass absolute left-0 top-full z-40 mt-1.5 w-[248px] overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-sidebar)] shadow-2xl">
                 <div className="flex items-center gap-2 border-b border-[var(--border-subtle)] px-2.5 py-2">
                   <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
                   <input
@@ -273,12 +263,12 @@ export function QuickFilterBar() {
                   />
                 </div>
                 <div className="max-h-[240px] overflow-y-auto p-1">
-                  {filteredOverflowLabels.length === 0 ? (
+                  {filteredLabels.length === 0 ? (
                     <p className="px-2.5 py-3 text-center text-[13px] text-[var(--text-muted)]">
                       No matching labels
                     </p>
                   ) : (
-                    filteredOverflowLabels.map((lbl) => {
+                    filteredLabels.map((lbl) => {
                       const isActive = filter.labels.includes(lbl.name);
                       return (
                         <button
@@ -319,55 +309,16 @@ export function QuickFilterBar() {
         )}
       </div>
 
-      {/* Right: Assignee Select, Unassigned Toggle, Presets Dropdown, Clear, Count */}
-      <div className="flex shrink-0 items-center gap-1.5">
-        <label htmlFor="quick-filter-assignee" className="sr-only">
-          Filter by assignee
-        </label>
-        <select
-          id="quick-filter-assignee"
-          value={filter.assignee ?? ''}
-          onChange={(e) => void setAssigneeFilter(e.target.value || null)}
-          className={[
-            'h-7 max-w-[116px] truncate rounded-md border bg-[var(--bg-surface)] px-2 pr-6 text-[13px] hover:border-[var(--border-strong)] focus:border-[var(--accent)] focus:outline-none ui-transition-colors sm:max-w-[164px]',
-            filter.assignee
-              ? 'border-[var(--accent-border)] font-medium text-[var(--text-primary)]'
-              : 'border-[var(--border-default)] text-[var(--text-secondary)]',
-          ].join(' ')}
-        >
-          <option value="" className="bg-[#13171e] text-[#eef2f7]">
-            Anyone
-          </option>
-          {snapshot.currentUser && (
-            <option
-              value={snapshot.currentUser}
-              className="bg-[#13171e] text-[#eef2f7]"
-            >
-              Me (@{snapshot.currentUser})
-            </option>
-          )}
-          {assigneeOptions.map((login) => (
-            <option key={login} value={login} className="bg-[#13171e] text-[#eef2f7]">
-              @{login}
-            </option>
-          ))}
-        </select>
-
+      {/* Board tools and saved filters */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        {children}
         <button
           type="button"
-          aria-pressed={Boolean(filter.unassigned)}
-          onClick={() => void toggleUnassignedFilter()}
-          className={[
-            'inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-[13px] ui-transition-colors',
-            filter.unassigned
-              ? 'border-[var(--accent-border)] bg-[var(--accent-subtle)] font-medium text-[var(--text-primary)]'
-              : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]',
-          ].join(' ')}
+          onClick={() => void openClosedDrawer()}
+          className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[13px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
         >
-          <UserX className="h-3.5 w-3.5 shrink-0" />
-          <span>Unassigned</span>
+          <CheckCircle2 className="h-3.5 w-3.5" /> Closed
         </button>
-
         {/* Saved Filter Presets Dropdown */}
         <div ref={presetsRef} className="relative shrink-0">
           <button
@@ -380,18 +331,66 @@ export function QuickFilterBar() {
             }}
             className="inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[13px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] ui-transition-colors"
           >
-            <Bookmark className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-            <span>Presets</span>
-            {filterPresets.length > 0 && (
-              <span className="tabular-nums text-[var(--text-muted)]">
-                ({filterPresets.length})
-              </span>
+            <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+            <span>Filters</span>
+            {(filter.assignee || filter.unassigned) && (
+              <span className="h-2 w-2 rounded-full bg-[var(--accent)]" />
             )}
             <ChevronDown className="h-3.5 w-3.5 text-[var(--text-muted)]" />
           </button>
 
           {presetsOpen && (
-            <div className="workspace-glass absolute right-0 top-full z-40 mt-1.5 w-[272px] overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-sidebar)] shadow-2xl">
+            <div className="filter-popover workspace-glass absolute right-0 top-full z-40 mt-1.5 w-[272px] overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-sidebar)] shadow-2xl">
+              <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border-subtle)] p-2">
+                <label htmlFor="quick-filter-assignee" className="sr-only">
+                  Filter by assignee
+                </label>
+                <select
+                  id="quick-filter-assignee"
+                  value={filter.assignee ?? ''}
+                  onChange={(e) => void setAssigneeFilter(e.target.value || null)}
+                  className={[
+                    'h-7 max-w-[116px] truncate rounded-md border bg-[var(--bg-surface)] px-2 pr-6 text-[13px] hover:border-[var(--border-strong)] focus:border-[var(--accent)] focus:outline-none ui-transition-colors sm:max-w-[164px]',
+                    filter.assignee
+                      ? 'border-[var(--accent-border)] font-medium text-[var(--text-primary)]'
+                      : 'border-[var(--border-default)] text-[var(--text-secondary)]',
+                  ].join(' ')}
+                >
+                  <option value="" className="bg-[#13171e] text-[#eef2f7]">
+                    Anyone
+                  </option>
+                  {snapshot.currentUser && (
+                    <option
+                      value={snapshot.currentUser}
+                      className="bg-[#13171e] text-[#eef2f7]"
+                    >
+                      Me (@{snapshot.currentUser})
+                    </option>
+                  )}
+                  {assigneeOptions.map((login) => (
+                    <option key={login} value={login} className="bg-[#13171e] text-[#eef2f7]">
+                      @{login}
+                    </option>
+                  ))}
+                </select>
+
+                <button
+                  type="button"
+                  aria-pressed={Boolean(filter.unassigned)}
+                  onClick={() => void toggleUnassignedFilter()}
+                  className={[
+                    'inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-[13px] ui-transition-colors',
+                    filter.unassigned
+                      ? 'border-[var(--accent-border)] bg-[var(--accent-subtle)] font-medium text-[var(--text-primary)]'
+                      : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]',
+                  ].join(' ')}
+                >
+                  <UserX className="h-3.5 w-3.5 shrink-0" />
+                  <span>Unassigned</span>
+                </button>
+
+              </div>
+              <p className="px-3 pt-2 text-[13px] font-medium">Presets</p>
               <div className="max-h-[220px] overflow-y-auto p-1">
                 {filterPresets.length === 0 ? (
                   <p className="px-2.5 py-3 text-center text-[13px] text-[var(--text-muted)]">
@@ -472,7 +471,7 @@ export function QuickFilterBar() {
           </button>
         )}
 
-        <span className="hidden tabular-nums whitespace-nowrap border-l border-[var(--border-subtle)] pl-2.5 text-[13px] text-[var(--text-muted)] md:inline">
+        <span className="hidden tabular-nums whitespace-nowrap border-l border-[var(--border-subtle)] pl-2.5 text-[13px] text-[var(--text-muted)] @min-[850px]:inline">
           {snapshot.issues.length} {snapshot.issues.length === 1 ? 'issue' : 'issues'}
         </span>
       </div>

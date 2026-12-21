@@ -542,12 +542,12 @@ export function SettingsModal() {
             {/* Workspace Background Picker */}
             <div className="space-y-2">
               <span className="block font-medium text-[var(--text-secondary)]">
-                Workspace background
+                Today background
               </span>
 
               <div
                 role="radiogroup"
-                aria-label="Workspace background preset"
+                aria-label="Today background preset"
                 className="grid grid-cols-2 gap-2 sm:grid-cols-4"
               >
                 {BACKGROUND_TILES.map((tile) => {
@@ -631,7 +631,7 @@ export function SettingsModal() {
                   <ImageIcon className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
                   <span className="truncate text-[var(--text-secondary)]">
                     {isDraggingImage
-                      ? 'Drop image to set as workspace background'
+                      ? 'Drop image to set as Today background'
                       : customBackgroundUrl && appearance.customBackgroundName
                         ? appearance.customBackgroundName
                         : 'Drop an image here or import PNG, JPG, WebP, or GIF'}

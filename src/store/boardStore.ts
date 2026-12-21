@@ -1,3 +1,4 @@
+import { loadIssueReads, markIssuesSeen, type IssueReads } from '../lib/issueReads';
 import { create } from 'zustand';
 import {
   type AppearanceSettings,
@@ -151,8 +152,8 @@ interface LayoutState {
 
 const DEFAULT_LAYOUT: LayoutState = {
   isSidebarOpen: true,
-  sidebarWidth: 248,
-  inspectorWidth: 460,
+  sidebarWidth: 200,
+  inspectorWidth: 520,
 };
 
 function clampSidebarWidth(width: number): number {
@@ -162,7 +163,7 @@ function clampSidebarWidth(width: number): number {
 
 function clampInspectorWidth(width: number): number {
   if (!Number.isFinite(width)) return DEFAULT_LAYOUT.inspectorWidth;
-  return Math.min(760, Math.max(340, Math.round(width)));
+  return Math.min(760, Math.max(480, Math.round(width)));
 }
 
 function loadLayoutState(): LayoutState {
@@ -178,11 +179,11 @@ function loadLayoutState(): LayoutState {
           : DEFAULT_LAYOUT.isSidebarOpen,
       sidebarWidth:
         typeof parsed.sidebarWidth === 'number'
-          ? clampSidebarWidth(parsed.sidebarWidth)
+          ? clampSidebarWidth(parsed.sidebarWidth === 248 ? DEFAULT_LAYOUT.sidebarWidth : parsed.sidebarWidth)
           : DEFAULT_LAYOUT.sidebarWidth,
       inspectorWidth:
         typeof parsed.inspectorWidth === 'number'
-          ? clampInspectorWidth(parsed.inspectorWidth)
+          ? clampInspectorWidth(parsed.inspectorWidth <= 460 ? DEFAULT_LAYOUT.inspectorWidth : parsed.inspectorWidth)
           : DEFAULT_LAYOUT.inspectorWidth,
     };
   } catch {
@@ -305,6 +306,8 @@ const INITIAL_REPO_SYNC_PROGRESS: RepoSyncProgressState = {
 };
 
 export interface BoardStoreState {
+  issueReads: IssueReads;
+  markIssuesSeen: (issues: Issue[]) => void;
   snapshot: BoardSnapshot;
   auth: AuthState;
   filter: BoardFilter;
@@ -408,6 +411,12 @@ export interface BoardStoreState {
 }
 
 export const useBoardStore = create<BoardStoreState>((set, get) => ({
+  issueReads: loadIssueReads(),
+  markIssuesSeen: (issues) => {
+    const reads = get().issueReads;
+    const updated = markIssuesSeen(reads, issues);
+    if (updated !== reads) set({ issueReads: updated });
+  },
   snapshot: createInitialMockSnapshot(),
   auth: api.isTauriRuntime()
     ? { authenticated: false, method: 'none', username: null, avatarUrl: null, scopes: [] }
@@ -1204,6 +1213,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
       get().snapshot.issues.find((i) => i.id === issueId) ??
       get().hiddenIssues.find((i) => i.id === issueId) ??
       null;
+    if (existing) get().markIssuesSeen([existing]);
     const hadNewComments = Boolean(existing?.hasNewComments);
     const clearedExisting = existing
       ? { ...existing, hasNewComments: false, newCommentsCount: 0 }
@@ -1240,6 +1250,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
     try {
       const detail = await api.getIssueDetail(issueId);
       if (get().selectedIssueId === issueId) {
+        if (!existing) get().markIssuesSeen([detail.issue]);
         set({ selectedIssueDetail: detail, isLoadingDetail: false });
       }
     } catch (err) {

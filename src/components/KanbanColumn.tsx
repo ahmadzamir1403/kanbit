@@ -145,7 +145,7 @@ export const KanbanColumn = memo(function KanbanColumn({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: (index) =>
-      rows[index]?.issue ? (cardDisplayMode === 'flat' ? 168 : 96) : 48,
+      rows[index]?.issue ? (cardDisplayMode === 'flat' ? 168 : 116) : 48,
     getItemKey: (index) => rows[index].key,
     overscan: 5,
     rangeExtractor,
@@ -155,9 +155,14 @@ export const KanbanColumn = memo(function KanbanColumn({
   return (
     <section
       ref={setNodeRef}
+      data-empty={issues.length === 0 || undefined}
+      data-drop-active={isOver || undefined}
       aria-label={`${column.name} column`}
       className={[
-        'workspace-glass flex h-full min-w-[260px] max-w-[480px] flex-1 flex-col rounded-lg border ui-transition-colors',
+        'workspace-glass flex h-full flex-col rounded-lg border ui-transition-colors',
+        issues.length || isOver
+          ? 'min-w-[380px] max-w-[460px] flex-[3_0_380px]'
+          : 'min-w-[180px] max-w-[200px] flex-[1_0_180px]',
         isOver
           ? 'border-[var(--accent-border)] bg-[var(--accent-subtle)]'
           : 'border-[var(--border-subtle)] bg-[var(--bg-sidebar)]',
@@ -201,7 +206,7 @@ export const KanbanColumn = memo(function KanbanColumn({
                 : 'border-[var(--border-default)] text-[var(--text-muted)]',
             ].join(' ')}
           >
-            {isOver ? `Drop to move into ${column.name}` : 'No issues in this column'}
+            {isOver ? `Drop to move into ${column.name}` : 'No issues'}
           </div>
         ) : (
           <SortableContext items={sortableGroupIds} strategy={verticalListSortingStrategy}>

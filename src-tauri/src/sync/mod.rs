@@ -317,9 +317,12 @@ impl SyncEngine {
                                     &item.issue_id,
                                     &item.linked_prs,
                                 )?;
-                                for comment in &item.recent_comments {
-                                    queries::insert_issue_comment(&tx, &item.issue_id, comment)?;
-                                }
+                                queries::cache_remote_comments(
+                                    &tx,
+                                    &item.issue_id,
+                                    &item.recent_comments,
+                                    item.comments_count,
+                                )?;
                             }
                             tx.commit()?;
                             Ok(())
@@ -608,12 +611,10 @@ impl SyncEngine {
                     .await?;
                 self.db.with_conn(|conn| {
                     if let Some(ref local_id) = payload.local_comment_id {
-                        let _ = conn.execute(
-                            "DELETE FROM issue_comments WHERE id = ?1",
-                            [local_id],
-                        );
+                        queries::confirm_issue_comment(conn, &payload.issue_id, local_id, &comment)
+                    } else {
+                        queries::insert_issue_comment(conn, &payload.issue_id, &comment)
                     }
-                    queries::insert_issue_comment(conn, &payload.issue_id, &comment)
                 })?;
 
                 let num = payload.issue_number;
