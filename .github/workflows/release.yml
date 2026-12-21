@@ -1,16 +1,73 @@
-name: Kanbit v0.7.0 universal macOS fallback
-on: workflow_dispatch
+name: Release Build (Windows & macOS)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      macos_intel_only:
+        description: Build only the universal Mac app on an Intel runner
+        type: boolean
+        default: false
+
 permissions:
-  contents: read
+  contents: write
 
 jobs:
-  build-macos:
-    runs-on: macos-26-intel
+  build-windows:
+    if: github.event_name != 'workflow_dispatch' || !inputs.macos_intel_only
+    runs-on: windows-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
         with:
-          ref: v0.7.0
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust (MSVC)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Run Rust unit & property tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build Tauri v2 installers & single-file exe
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: npm run tauri build
+
+      - name: Stage Windows release assets
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "release-assets" | Out-Null
+          Copy-Item "src-tauri/target/release/kanbit.exe" "release-assets/Kanbit-windows-x64.exe" -Force
+          Copy-Item "src-tauri/target/release/bundle/nsis/*-setup.exe" "release-assets/" -Force -ErrorAction SilentlyContinue
+          Copy-Item "src-tauri/target/release/bundle/nsis/*-setup.exe.sig" "release-assets/" -Force -ErrorAction SilentlyContinue
+          Copy-Item "src-tauri/target/release/bundle/msi/*.msi" "release-assets/" -Force -ErrorAction SilentlyContinue
+          Copy-Item "src-tauri/target/release/bundle/msi/*.msi.sig" "release-assets/" -Force -ErrorAction SilentlyContinue
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release-assets
+          path: release-assets/*
+
+  build-macos:
+    runs-on: ${{ inputs.macos_intel_only && 'macos-26-intel' || 'macos-latest' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -72,3 +129,56 @@ jobs:
         with:
           name: macos-release-assets
           path: release-assets/*
+
+  publish-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-windows, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Download Windows artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-release-assets
+          path: release-assets
+
+      - name: Download macOS artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-release-assets
+          path: release-assets
+
+      - name: Generate updater manifest
+        run: |
+          node scripts/generate-latest-json.mjs \
+            --assets release-assets \
+            --tag "${{ github.ref_name }}" \
+            --repo "${{ github.repository }}"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          make_latest: "true"
+          body: |
+            ### Quick Install
+            - **Windows:** Download `Kanbit_*_x64-setup.exe` (installer) or `Kanbit-windows-x64.exe` (portable).
+            - **macOS (Apple Silicon & Intel):** Download `Kanbit_*_universal.dmg` and drag **Kanbit.app** into **Applications**.
+              - *First launch on macOS (notarization not yet enabled):* If macOS blocks opening Kanbit, open Terminal once and run:
+                ```bash
+                xattr -cr /Applications/Kanbit.app
+                ```
+                (Or go to **System Settings → Privacy & Security → Open Anyway**.)
+
+            ### Automatic updates
+            - Installed Windows and macOS builds check for updates automatically and offer a one-click **Update & restart** prompt.
+            - The portable `Kanbit-windows-x64.exe` does not self-update; download a newer portable build or use the installer.
+            - Users on v0.6.0 or earlier need to install this release once; future releases update inside the app.
+          files: release-assets/*
