@@ -100,7 +100,7 @@ pub async fn get_issue_detail(
                         if !sub_issues.is_empty() {
                             detail.issue.sub_issues = sub_issues;
                         }
-                        if !linked_prs.is_empty() {
+                        if detail.issue.linked_prs != linked_prs {
                             detail.issue.linked_prs = linked_prs;
                             let _ = state.db.with_conn(|conn| {
                                 queries::update_issue_linked_prs(
@@ -757,4 +757,36 @@ pub async fn get_issue_context(
         "linkedPrs": linked_prs,
         "subIssues": sub_issues,
     }))
+}
+
+#[tauri::command]
+pub async fn change_linked_pr(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    issue_id: String,
+    repo: String,
+    number: i64,
+    sha: String,
+    action: String,
+) -> AppResult<Vec<crate::models::LinkedPr>> {
+    let mut issue = state.db.with_conn(|conn| queries::get_issue_by_id(conn, &issue_id))?;
+    let pr = issue.linked_prs.iter_mut().find(|pr| {
+        pr.number == number && pr.repo_full_name.as_deref() == Some(repo.as_str())
+            && pr.head_sha.as_deref() == Some(sha.as_str())
+    }).ok_or_else(|| AppError::InvalidInput("Pull request changed. Refresh and try again.".into()))?;
+    let token = auth::get_token()?.ok_or_else(|| AppError::Auth("Sign in to update a PR".into()))?;
+    pr.state = state.github.change_pull_request(&token, &repo, number, &action, &sha).await?;
+    pr.merge_state_status = None;
+    pr.checks_state = None;
+    pr.review_decision = None;
+    pr.mergeable = None;
+    if let Err(err) = state.db.with_conn(|conn| {
+        queries::update_issue_linked_prs(conn, &issue_id, &issue.linked_prs)?;
+        conn.execute("UPDATE issues SET enriched_at = NULL WHERE id = ?1", [&issue_id])?;
+        Ok(())
+    }) {
+        warn!("GitHub updated PR but cache update failed: {err}");
+    }
+    let _ = app.emit("board:updated", ());
+    Ok(issue.linked_prs)
 }

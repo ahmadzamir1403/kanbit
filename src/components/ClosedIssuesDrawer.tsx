@@ -30,7 +30,7 @@ export function ClosedIssuesDrawer() {
   const closeClosedDrawer = useBoardStore((s) => s.closeClosedDrawer);
   const refreshClosedIssues = useBoardStore((s) => s.refreshClosedIssues);
   const reopenIssue = useBoardStore((s) => s.reopenIssue);
-  const selectIssue = useBoardStore((s) => s.selectIssue);
+  const selectIssue = useBoardStore((s) => s.toggleIssue);
 
   const [reopeningIds, setReopeningIds] = useState<Record<string, boolean>>({});
 

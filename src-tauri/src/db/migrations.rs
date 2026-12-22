@@ -125,6 +125,11 @@ fn migrate_issue_comment_columns(conn: &Connection) -> AppResult<()> {
         .query_map([], |row| row.get::<_, String>(1))?
         .collect::<Result<Vec<_>, _>>()?;
 
+    for column in ["author_avatar_url", "enriched_at"] {
+        if !cols.iter().any(|c| c == column) {
+            conn.execute(&format!("ALTER TABLE issues ADD COLUMN {column} TEXT"), [])?;
+        }
+    }
     if !cols.iter().any(|c| c == "comments_count") {
         conn.execute(
             "ALTER TABLE issues ADD COLUMN comments_count INTEGER NOT NULL DEFAULT 0",

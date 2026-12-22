@@ -1,3 +1,4 @@
+import { UserAvatar } from './UserAvatar';
 import { useMemo } from 'react';
 import { useDroppable } from '@dnd-kit/core';
 import {
@@ -271,7 +272,7 @@ export function Sidebar({ todayCount, isOverlay = false, onCloseOverlay }: Sideb
             <li>
               <button
                 type="button"
-                onClick={() => setActiveView('today')}
+                onClick={() => setActiveView(activeView === 'today' ? 'workspace' : 'today')}
                 aria-current={activeView === 'today' ? 'page' : undefined}
                 className={[
                   'flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-[13px] ui-transition-colors',
@@ -539,7 +540,8 @@ export function Sidebar({ todayCount, isOverlay = false, onCloseOverlay }: Sideb
           onClick={openSettingsModal}
           className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] ui-transition-colors"
         >
-          <span className="truncate font-medium">
+          <span className="flex min-w-0 items-center gap-2 truncate font-medium">
+            {auth.username && <UserAvatar login={auth.username} url={auth.avatarUrl} size={20} />}
             {auth.authenticated && auth.username ? `@${auth.username}` : 'Connect GitHub'}
           </span>
           <span className="text-[13px] text-[var(--text-muted)]">

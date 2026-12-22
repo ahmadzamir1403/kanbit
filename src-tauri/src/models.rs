@@ -160,9 +160,15 @@ pub struct UserRef {
 }
 
 /// Pull request linked to a GitHub issue.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Default, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct LinkedPr {
+    pub repo_full_name: Option<String>,
+    pub head_sha: Option<String>,
+    pub mergeable: Option<String>,
+    pub merge_state_status: Option<String>,
+    pub review_decision: Option<String>,
+    pub checks_state: Option<String>,
     pub number: i64,
     pub title: String,
     pub state: String,
@@ -218,6 +224,7 @@ pub struct Issue {
     pub project_item_id: Option<String>,
     pub parent_issue_id: Option<String>,
     pub author_login: Option<String>,
+    pub author_avatar_url: Option<String>,
     pub assignees: Vec<UserRef>,
     pub labels: Vec<IssueLabel>,
     pub linked_prs: Vec<LinkedPr>,

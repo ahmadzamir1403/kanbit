@@ -1,3 +1,4 @@
+import { AssigneeFaces } from './UserAvatar';
 import { isNewIssue } from '../lib/issueReads';
 import { useWorkflow } from '../lib/workflow';
 import { DependencyBadge } from './Workflow';
@@ -92,7 +93,7 @@ export const IssueRow = memo(function IssueRow({
   const hasBulkSelection = useWorkflow((s) => s.selected.length > 0);
   const isSelected =
     useBoardStore((s) => !isOverlay && s.selectedIssueId === issue.id) || bulkSelected;
-  const selectIssue = useBoardStore((s) => s.selectIssue);
+  const selectIssue = useBoardStore((s) => s.toggleIssue);
   const pinIssue = useBoardStore((s) => s.pinIssue);
   const unpinIssue = useBoardStore((s) => s.unpinIssue);
   const hideIssue = useBoardStore((s) => s.hideIssue);
@@ -154,6 +155,7 @@ export const IssueRow = memo(function IssueRow({
       useWorkflow.getState().toggle(issue.id, Boolean(event.shiftKey), ordered);
       return;
     }
+    if (useBoardStore.getState().selectedIssueId === issue.id) return void selectIssue(issue.id);
     useWorkflow
       .getState()
       .updatePrivate(
@@ -385,12 +387,7 @@ export const IssueRow = memo(function IssueRow({
 
             {issue.assignees.length > 0 && (
               <div className="flex items-center gap-1.5 text-[13px] text-[var(--text-muted)]">
-                {issue.assignees.slice(0, 2).map((assignee) => (
-                  <span key={assignee.login}>@{assignee.login}</span>
-                ))}
-                {issue.assignees.length > 2 && (
-                  <span className="tabular-nums">+{issue.assignees.length - 2}</span>
-                )}
+                <AssigneeFaces users={issue.assignees} />
               </div>
             )}
           </div>
@@ -629,8 +626,7 @@ export const IssueRow = memo(function IssueRow({
           <div className="flex shrink-0 items-center gap-2 text-[var(--text-muted)]">
             {issue.assignees.length > 0 && (
               <span className="truncate max-w-[180px]">
-                @{issue.assignees[0].login}
-                {issue.assignees.length > 1 ? ` +${issue.assignees.length - 1}` : ''}
+                <AssigneeFaces users={issue.assignees} />
               </span>
             )}
           </div>

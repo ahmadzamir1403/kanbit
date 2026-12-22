@@ -72,7 +72,14 @@ export function KanbanBoard() {
 
   return (
     <>
-      <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
+      <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]"
+        onClick={e => {
+          if ((e.target as HTMLElement).closest('button, a, input, select, textarea, [role="button"], [data-issue-id], header, aside')) return;
+          const board = useBoardStore.getState();
+          if (board.isHiddenDrawerOpen) board.closeHiddenDrawer();
+          if (board.isClosedDrawerOpen) board.closeClosedDrawer();
+          if (board.isSnoozedDrawerOpen) board.closeSnoozedDrawer();
+        }}>
         {latest && (
           <section
             key={latest.id}

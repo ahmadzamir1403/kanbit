@@ -29,7 +29,7 @@ export function HiddenIssuesDrawer() {
   const closeHiddenDrawer = useBoardStore((s) => s.closeHiddenDrawer);
   const refreshHiddenIssues = useBoardStore((s) => s.refreshHiddenIssues);
   const unhideIssue = useBoardStore((s) => s.unhideIssue);
-  const selectIssue = useBoardStore((s) => s.selectIssue);
+  const selectIssue = useBoardStore((s) => s.toggleIssue);
 
   const [restoringIds, setRestoringIds] = useState<Record<string, boolean>>({});
 

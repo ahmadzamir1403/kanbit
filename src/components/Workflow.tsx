@@ -1,3 +1,4 @@
+import { AssigneeFaces } from './UserAvatar';
 import type { TodayItems } from '../lib/useTodayItems';
 import { CloseDropZone } from './CloseDropZone';
 import { QuickFilterBar } from './QuickFilterBar';
@@ -1884,7 +1885,7 @@ export function ConnectionsView({ dragging }: { dragging: boolean }) {
   const setOpen = useWorkflow((s) => s.setShowDependenciesView);
   const issues = useBoardStore((s) => s.snapshot.issues);
   const closedIssues = useBoardStore((s) => s.closedIssues);
-  const selectIssue = useBoardStore((s) => s.selectIssue);
+  const selectIssue = useBoardStore((s) => s.toggleIssue);
   const contexts = useWorkflow((s) => s.contexts);
 
   const analysis = useMemo(() => {
@@ -2067,11 +2068,12 @@ function reasonBadgeClass(kind: TodayReason['kind']): string {
 
 export function TodayView({ attentionItems, snoozedItems, hasIssues }: TodayItems) {
   const snapshot = useBoardStore((s) => s.snapshot);
-  const selectIssue = useBoardStore((s) => s.selectIssue);
+  const selectIssue = useBoardStore((s) => s.toggleIssue);
   const selectedIssueId = useBoardStore((s) => s.selectedIssueId);
   const isSyncing = snapshot.syncStatus.state === 'syncing';
 
   const handleOpenIssue = (issue: Issue) => {
+    if (selectedIssueId === issue.id) return void selectIssue(issue.id);
     useWorkflow
       .getState()
       .updatePrivate(
@@ -2135,6 +2137,7 @@ export function TodayView({ attentionItems, snoozedItems, hasIssues }: TodayItem
                       <span className="font-mono">
                         {issue.repoFullName} #{issue.number}
                       </span>
+                      <AssigneeFaces users={issue.assignees} />
                       {columnName && (
                         <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[11.5px] text-[var(--text-secondary)]">
                           {columnName}
@@ -2222,7 +2225,7 @@ export function TodayView({ attentionItems, snoozedItems, hasIssues }: TodayItem
 export function SnoozedIssuesDrawer() {
   const isOpen = useBoardStore((s) => s.isSnoozedDrawerOpen);
   const closeSnoozedDrawer = useBoardStore((s) => s.closeSnoozedDrawer);
-  const selectIssue = useBoardStore((s) => s.selectIssue);
+  const selectIssue = useBoardStore((s) => s.toggleIssue);
   const snapshot = useBoardStore((s) => s.snapshot);
   const privateFields = useWorkflow((s) => s.privateFields);
   const updatePrivate = useWorkflow((s) => s.updatePrivate);
@@ -2408,7 +2411,7 @@ export function WorkflowRuntime() {
               >
                 <button
                   type="button"
-                  onClick={() => void useBoardStore.getState().selectIssue(rem.id)}
+                  onClick={() => void useBoardStore.getState().toggleIssue(rem.id)}
                   className="block w-full text-left"
                 >
                   <div className="flex items-center justify-between gap-2 text-[11.5px] text-[var(--text-muted)]">
