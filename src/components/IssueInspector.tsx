@@ -1,3 +1,5 @@
+import { PullRequestActions } from './PullRequestActions';
+import { UserAvatar } from './UserAvatar';
 import { PrivateIssueFields } from './Workflow';
 import { useWorkflow } from '../lib/workflow';
 import { MarkdownTextarea } from './MarkdownTextarea';
@@ -715,7 +717,7 @@ export function IssueInspector() {
           )}
 
           <p className="mt-1.5 text-[13px] text-[var(--text-muted)]">
-            {issue.authorLogin ? `Opened by @${issue.authorLogin}` : 'Opened'}{' '}
+            {issue.authorLogin && <UserAvatar login={issue.authorLogin} url={issue.authorAvatarUrl} />} {issue.authorLogin ? `Opened by @${issue.authorLogin}` : 'Opened'}{' '}
             {formatRelativeTime(issue.createdAt)} · Updated{' '}
             {formatRelativeTime(issue.updatedAt)}
           </p>
@@ -818,7 +820,7 @@ export function IssueInspector() {
                       key={assignee.login}
                       className="inline-flex items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[13px] text-[var(--text-primary)]"
                     >
-                      <span>@{assignee.login}</span>
+                      <UserAvatar login={assignee.login} url={assignee.avatarUrl} /><span>@{assignee.login}</span>
                       <button
                         type="button"
                         onClick={() => void handleRemoveAssignee(assignee.login)}
@@ -832,7 +834,10 @@ export function IssueInspector() {
                 </div>
               )}
 
-              {!showAssigneeInput ? <button type="button" onClick={() => setShowAssigneeInput(true)} className="inline-flex items-center gap-1 py-1 text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"><Plus className="h-3 w-3" />Add assignee</button> : <div className="flex items-center gap-1.5">
+              {!showAssigneeInput ? <button type="button" onClick={() => setShowAssigneeInput(true)} className="inline-flex items-center gap-1 py-1 text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"><Plus className="h-3 w-3" />Add assignee</button> : <div className="flex items-center gap-1.5" onKeyDown={e => {
+                if (e.key === 'Escape') { e.stopPropagation(); setShowAssigneeInput(false); }
+              }}>
+                <button type="button" aria-label="Cancel adding assignee" onClick={() => setShowAssigneeInput(false)}>&times;</button>
                 <input
                   autoFocus
                   id="inspector-assignee-input"
@@ -898,7 +903,10 @@ export function IssueInspector() {
                 </div>
               )}
 
-              {!showLabelInput ? <button type="button" onClick={() => setShowLabelInput(true)} className="inline-flex items-center gap-1 py-1 text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"><Plus className="h-3 w-3" />Add label</button> : <div className="flex items-center gap-1.5">
+              {!showLabelInput ? <button type="button" onClick={() => setShowLabelInput(true)} className="inline-flex items-center gap-1 py-1 text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"><Plus className="h-3 w-3" />Add label</button> : <div className="flex items-center gap-1.5" onKeyDown={e => {
+                if (e.key === 'Escape') { e.stopPropagation(); setShowLabelInput(false); }
+              }}>
+                <button type="button" aria-label="Cancel adding label" onClick={() => setShowLabelInput(false)}>&times;</button>
                 <input
                   autoFocus
                   id="inspector-label-input"
@@ -968,6 +976,7 @@ export function IssueInspector() {
                 role="radio"
                 aria-checked={bodyMode === 'edit'}
                 onClick={() => {
+                  if (bodyMode === 'edit') return setBodyMode('preview');
                   setDraftBody(issue.body);
                   setBodyMode('edit');
                 }}
@@ -1147,7 +1156,7 @@ export function IssueInspector() {
                 const visual = getPrVisual(pr.state);
                 const PrIcon = visual.icon;
                 return (
-                  <li key={pr.number} className="py-2">
+                  <li key={[pr.htmlUrl, pr.headSha, pr.state].join()} className="flex items-start justify-between gap-2 py-2 text-[13px]">
                     <a
                       href={pr.htmlUrl}
                       target="_blank"
@@ -1163,10 +1172,8 @@ export function IssueInspector() {
                           {pr.title}
                         </span>
                       </span>
-                      <span className={`shrink-0 font-medium ${visual.colorClass}`}>
-                        {visual.label}
-                      </span>
                     </a>
+                    <PullRequestActions issueId={issue.id} pr={pr} label={visual.label} color={visual.colorClass} />
                   </li>
                 );
               })}
@@ -1212,7 +1219,7 @@ export function IssueInspector() {
                 <article key={comment.id} className="py-3 first:pt-0">
                   <div className="mb-1.5 flex items-center justify-between gap-2 text-[13px]">
                     <span className="font-medium text-[var(--text-primary)]">
-                      @{comment.authorLogin}
+                      <UserAvatar login={comment.authorLogin} url={comment.authorAvatarUrl} size={20} /> @{comment.authorLogin}
                     </span>
                     <span className="tabular-nums text-[var(--text-muted)]">
                       {formatRelativeTime(comment.createdAt)}

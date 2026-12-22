@@ -111,10 +111,12 @@ const LAYOUT_STORAGE_KEY = 'gh-board:layout:v1';
 const PREFERENCES_STORAGE_KEY = 'gh-board:preferences:v1';
 
 interface WorkspacePreferences {
+  idleMinutes: number;
   dragOutsideToPasteLink: boolean;
 }
 
 const DEFAULT_PREFERENCES: WorkspacePreferences = {
+  idleMinutes: 5,
   dragOutsideToPasteLink: true,
 };
 
@@ -125,6 +127,7 @@ function loadPreferences(): WorkspacePreferences {
     if (!raw) return { ...DEFAULT_PREFERENCES };
     const parsed = JSON.parse(raw) as Partial<WorkspacePreferences>;
     return {
+      idleMinutes: [0, 1, 3, 5, 10, 15].includes(parsed.idleMinutes ?? -1) ? parsed.idleMinutes! : 5,
       dragOutsideToPasteLink:
         typeof parsed.dragOutsideToPasteLink === 'boolean'
           ? parsed.dragOutsideToPasteLink
@@ -314,6 +317,10 @@ export interface BoardStoreState {
   cardDisplayMode: CardDisplayMode;
   activeView: ActiveView;
   selectedIssueId: string | null;
+  idleMinutes: number;
+  previewIdle: boolean;
+  setIdleMinutes: (minutes: number) => void;
+  toggleIssue: (id: string) => Promise<void>;
   selectedIssueDetail: IssueDetail | null;
   isCreateModalOpen: boolean;
   createModalDefaultColumnId: string | null;
@@ -454,6 +461,12 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
   deviceCodePrompt: null,
   appearance: loadAppearanceSettings(),
   customBackgroundUrl: null,
+  previewIdle: false,
+  idleMinutes: initialPreferences.idleMinutes,
+  setIdleMinutes: (idleMinutes) => {
+    savePreferences({ idleMinutes, dragOutsideToPasteLink: get().dragOutsideToPasteLink });
+    set({ idleMinutes });
+  },
   dragOutsideToPasteLink: initialPreferences.dragOutsideToPasteLink,
 
   init: async () => {
@@ -779,7 +792,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
   },
 
   setDragOutsideToPasteLink: (enabled) => {
-    savePreferences({ dragOutsideToPasteLink: enabled });
+    savePreferences({ idleMinutes: get().idleMinutes, dragOutsideToPasteLink: enabled });
     set({ dragOutsideToPasteLink: enabled });
   },
 
@@ -878,6 +891,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
   },
 
   openClosedDrawer: async () => {
+    if (get().isClosedDrawerOpen) return get().closeClosedDrawer();
     set({ isClosedDrawerOpen: true, isHiddenDrawerOpen: false, isSnoozedDrawerOpen: false });
     await get().refreshClosedIssues();
   },
@@ -887,6 +901,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
   },
 
   openHiddenDrawer: async () => {
+    if (get().isHiddenDrawerOpen) return get().closeHiddenDrawer();
     set({ isHiddenDrawerOpen: true, isClosedDrawerOpen: false, isSnoozedDrawerOpen: false });
     await get().refreshHiddenIssues();
   },
@@ -896,6 +911,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
   },
 
   openSnoozedDrawer: () => {
+    if (get().isSnoozedDrawerOpen) return get().closeSnoozedDrawer();
     set({ isSnoozedDrawerOpen: true, isClosedDrawerOpen: false, isHiddenDrawerOpen: false });
   },
 
@@ -1202,6 +1218,8 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
       window.history.replaceState({}, '', url.toString());
     }
   },
+
+  toggleIssue: (id) => get().selectIssue(get().selectedIssueId === id ? null : id),
 
   selectIssue: async (issueId) => {
     if (!issueId) {
@@ -1578,8 +1596,8 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
     }));
     try {
       const report = await api.triggerManualSync();
-      await get().refreshSnapshot();
-      void get().refreshClosedIssues();
+      if (!api.isTauriRuntime()) await get().refreshSnapshot();
+      if (get().isClosedDrawerOpen) void get().refreshClosedIssues();
       return report;
     } catch (err) {
       const message = extractErrorMessage(err, 'Manual sync failed');
@@ -1713,6 +1731,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
   },
 
   openCreateModal: (columnId = null) => {
+    if (get().isCreateModalOpen) return get().closeCreateModal();
     set({
       isCreateModalOpen: true,
       createModalDefaultColumnId: columnId ?? null,
@@ -1724,6 +1743,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
   },
 
   openSettingsModal: () => {
+    if (get().isSettingsModalOpen) return get().closeSettingsModal();
     set({ isSettingsModalOpen: true });
     if (get().auth.authenticated) {
       void get().refreshRemoteCatalog();
@@ -1735,6 +1755,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
   },
 
   openCommandPalette: () => {
+    if (get().isCommandPaletteOpen) return get().closeCommandPalette();
     set({ isCommandPaletteOpen: true });
   },
 

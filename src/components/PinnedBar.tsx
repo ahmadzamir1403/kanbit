@@ -4,7 +4,7 @@ import { useBoardStore } from '../store/boardStore';
 export function PinnedBar() {
   const snapshot = useBoardStore((s) => s.snapshot);
   const selectedIssueId = useBoardStore((s) => s.selectedIssueId);
-  const selectIssue = useBoardStore((s) => s.selectIssue);
+  const selectIssue = useBoardStore((s) => s.toggleIssue);
   const unpinIssue = useBoardStore((s) => s.unpinIssue);
 
   const pinnedIssues = snapshot.pinnedIssueIds

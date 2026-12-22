@@ -162,6 +162,9 @@ export const MOCK_ISSUES: Issue[] = [
     linkedPrs: [
       {
         number: 418,
+        repoFullName: 'Utopiaspace/sales-module',
+        headSha: 'demo-418',
+        mergeStateStatus: 'CLEAN',
         title: 'fix(webhooks): jittered backoff and idempotency key guard',
         state: 'OPEN',
         htmlUrl: 'https://github.com/Utopiaspace/sales-module/pull/418',
@@ -294,6 +297,9 @@ export const MOCK_ISSUES: Issue[] = [
     linkedPrs: [
       {
         number: 416,
+        repoFullName: 'Utopiaspace/sales-module',
+        headSha: 'demo-416',
+        mergeStateStatus: 'DRAFT',
         title: 'perf(seats): incremental hourly rollup job',
         state: 'DRAFT',
         htmlUrl: 'https://github.com/Utopiaspace/sales-module/pull/416',

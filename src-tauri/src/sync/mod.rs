@@ -14,7 +14,7 @@ use tracing::{info, warn};
 use crate::auth;
 use crate::db::{outbox, queries, Database};
 use crate::error::{AppError, AppResult, SyncError};
-use crate::github::GitHubClient;
+use crate::github::{ConditionalResponse, GitHubClient};
 use crate::models::{
     AddCommentPayload, BoardColumn, CreateIssuePayload, Issue, IssueState, MoveStatusPayload,
     OutboxCompletedEvent, OutboxFailedEvent, Repository, SyncConfig, SyncMode, SyncReport,
@@ -28,7 +28,9 @@ use crate::sync::projects_v2::ProjectsV2Backend;
 #[derive(Debug, Clone, Default)]
 pub struct SyncBatch {
     pub repositories: Vec<Repository>,
+    /// Only rows still awaiting persistence.
     pub issues: Vec<Issue>,
+    pub persisted_issue_ids: std::collections::HashSet<String>,
     pub next_cursor: Option<String>,
     pub synced_repos: usize,
 }
@@ -250,6 +252,7 @@ impl SyncEngine {
         let config = self.db.with_conn(queries::load_sync_config)?;
         let backend = self.build_backend(&config, token.clone())?;
 
+        let started = std::time::Instant::now();
         // 1. Deliver pending outbox mutations first so remote state reflects local changes.
         let (processed_outbox, failed_outbox) = self
             .drain_outbox(backend.as_ref(), &token, &config, app)
@@ -274,9 +277,37 @@ impl SyncEngine {
             None => None,
         };
 
-        let batch = backend.fetch_items(cursor.as_deref(), app).await?;
+        let fetching = std::time::Instant::now();
+        let mentions = async {
+            if let Ok(auth_state) = auth::auth_status(&self.db, &self.github).await {
+                if let Some(username) = auth_state.username.filter(|u| !u.trim().is_empty()) {
+                    let tag = self.db.with_conn(|conn| queries::get_setting(conn, "mentions_etag"))
+                        .ok().flatten().filter(|tag| !tag.is_empty());
+                    match self.github.search_mentioned_open_issue_ids(&token, &username, tag.as_deref()).await {
+                        Ok(ConditionalResponse::NotModified) => {}
+                        Ok(ConditionalResponse::Modified { data, etag }) => {
+                            if let Err(err) = self.db.with_conn(|conn| {
+                                let tx = conn.unchecked_transaction()?;
+                                queries::save_mentioned_issue_ids(&tx, &data)?;
+                                queries::set_setting(&tx, "mentions_etag", etag.as_deref().unwrap_or(""))?;
+                                tx.commit()?;
+                                Ok(())
+                            }) {
+                                warn!("Failed to persist mentioned_issue_ids: {err}");
+                            }
+                        }
+                        Err(err) => {
+                            warn!("Mention search skipped for @{username}: {err}");
+                        }
+                    }
+                }
+            }
+        };
+        let (result, ()) = tokio::join!(backend.fetch_items(cursor.as_deref(), app), mentions);
+        let batch = result?;
 
-        let updated_issues = batch.issues.len();
+        let updated_issues = batch.persisted_issue_ids.len()
+            + batch.issues.iter().filter(|i| !batch.persisted_issue_ids.contains(&i.id)).count();
         let synced_repos = batch.synced_repos;
 
         self.db.with_conn(|conn| {
@@ -288,11 +319,12 @@ impl SyncEngine {
             Ok(())
         })?;
 
+        let enriching = std::time::Instant::now();
         // 4. Batched GraphQL enrichment for open issues: explicit blocking dependencies,
         //    linked PRs (for Today merged-PR closure review), and latest comments in 1-2 requests.
         if let Ok(open_ids) = self
             .db
-            .with_conn(|conn| queries::list_open_remote_issue_ids(conn, 250))
+            .with_conn(|conn| queries::issues_due_for_enrichment(conn, 250))
         {
             if !open_ids.is_empty() {
                 match self
@@ -307,6 +339,7 @@ impl SyncEngine {
                                 rusqlite::TransactionBehavior::Immediate,
                             )?;
                             for item in &enrichments {
+                                tx.execute("UPDATE issues SET enriched_at = datetime('now') WHERE id = ?1", [&item.issue_id])?;
                                 queries::update_issue_dependencies(
                                     &tx,
                                     &item.issue_id,
@@ -337,32 +370,12 @@ impl SyncEngine {
             }
         }
 
-        // 5. Refresh cached open mention issue IDs (includes comment mentions via GitHub Search API).
-        if let Ok(auth_state) = auth::auth_status(&self.db, &self.github).await {
-            if let Some(username) = auth_state.username.filter(|u| !u.trim().is_empty()) {
-                match self
-                    .github
-                    .search_mentioned_open_issue_ids(&token, &username)
-                    .await
-                {
-                    Ok(mentioned_ids) => {
-                        if let Err(err) = self
-                            .db
-                            .with_conn(|conn| queries::save_mentioned_issue_ids(conn, &mentioned_ids))
-                        {
-                            warn!("Failed to persist mentioned_issue_ids: {err}");
-                        }
-                    }
-                    Err(err) => {
-                        warn!("Mention search skipped for @{username}: {err}");
-                    }
-                }
-            }
-        }
-
         let synced_at = Utc::now().to_rfc3339();
         let rl = self.github.rate_limit();
         info!(
+            fetch_ms = (enriching - fetching).as_millis() as u64,
+            enrichment_ms = enriching.elapsed().as_millis() as u64,
+            total_ms = started.elapsed().as_millis() as u64,
             "Sync completed: {} repos, {} issues updated, {} outbox processed, {} failed",
             synced_repos, updated_issues, processed_outbox, failed_outbox
         );

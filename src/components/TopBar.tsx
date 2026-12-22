@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   LayoutList,
@@ -38,6 +38,22 @@ export function TopBar({ isSidebarOpen, toggleSidebar }: { isSidebarOpen: boolea
   const repoSyncProgress = useBoardStore((s) => s.repoSyncProgress);
 
   const [showSyncDetails, setShowSyncDetails] = useState(false);
+  const syncRoot = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!showSyncDetails) return;
+    const outside = (e: PointerEvent) => {
+      if (!syncRoot.current?.contains(e.target as Node)) setShowSyncDetails(false);
+    };
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowSyncDetails(false);
+    };
+    window.addEventListener('pointerdown', outside);
+    window.addEventListener('keydown', escape);
+    return () => {
+      window.removeEventListener('pointerdown', outside);
+      window.removeEventListener('keydown', escape);
+    };
+  }, [showSyncDetails]);
 
   const { syncConfig, syncStatus, projects } = snapshot;
   const isSyncing = syncStatus.state === 'syncing' || repoSyncProgress.active;
@@ -172,7 +188,7 @@ export function TopBar({ isSidebarOpen, toggleSidebar }: { isSidebarOpen: boolea
         </div>
 
         {/* Interactive Sync Status Control with Per-Repo Progress & Failure Popover */}
-        <div className="relative flex items-center gap-1">
+        <div ref={syncRoot} className="relative flex items-center gap-1">
           <button
             type="button"
             onClick={() => void triggerSync()}

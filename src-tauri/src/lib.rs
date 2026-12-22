@@ -67,6 +67,7 @@ pub fn run() {
             commands::drop_paste::stop_external_drag_watch,
             commands::board::get_board_snapshot,
             commands::issues::get_issue_detail,
+            commands::issues::change_linked_pr,
             commands::issues::get_issue_context,
             commands::board::list_available_repos,
             commands::board::list_available_projects,

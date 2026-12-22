@@ -131,6 +131,15 @@ impl GitHubClient {
         url: &str,
         etag: Option<&str>,
     ) -> AppResult<ConditionalResponse<T>> {
+        Ok(self.get_page(token, url, etag).await?.0)
+    }
+
+    async fn get_page<T: DeserializeOwned>(
+        &self,
+        token: &str,
+        url: &str,
+        etag: Option<&str>,
+    ) -> AppResult<(ConditionalResponse<T>, Option<usize>)> {
         let mut req = self
             .http
             .get(url)
@@ -147,9 +156,12 @@ impl GitHubClient {
         self.update_rate_limit(resp.headers());
 
         if resp.status() == StatusCode::NOT_MODIFIED {
-            return Ok(ConditionalResponse::NotModified);
+            return Ok((ConditionalResponse::NotModified, None));
         }
 
+        let last = resp.headers().get("link")
+            .and_then(|v| v.to_str().ok())
+            .and_then(last_page);
         let new_etag = resp
             .headers()
             .get("etag")
@@ -157,10 +169,7 @@ impl GitHubClient {
             .map(ToOwned::to_owned);
 
         let data: T = self.parse_json_response(resp).await?;
-        Ok(ConditionalResponse::Modified {
-            data,
-            etag: new_etag,
-        })
+        Ok((ConditionalResponse::Modified { data, etag: new_etag }, last))
     }
 
     pub(crate) async fn parse_json_response<T: DeserializeOwned>(
@@ -197,4 +206,18 @@ impl GitHubClient {
 
         Ok(resp.json::<T>().await?)
     }
+}
+
+// Read only the page number. Never send credentials to a URL from a response header.
+fn last_page(links: &str) -> Option<usize> {
+    let last = links.split(',').find(|part| part.contains("rel=\"last\""))?;
+    let url = reqwest::Url::parse(last.split_once('<')?.1.split_once('>')?.0).ok()?;
+    let page = url.query_pairs().find(|(key, _)| key == "page")?.1.parse().ok();
+    page
+}
+
+#[test]
+fn parses_last_page_without_confusing_per_page() {
+    assert_eq!(last_page(r#"<https://api.github.com/issues?page=2>; rel="next", <https://api.github.com/issues?per_page=100&page=7>; rel="last""#), Some(7));
+    assert_eq!(last_page(""), None);
 }

@@ -1,3 +1,4 @@
+import type { LinkedPr, PrAction } from './types';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import {
@@ -938,4 +939,20 @@ export async function transferIssue(issueId: string, targetRepoId: string): Prom
   recomputeRepoCounts();
   emitMockBoardUpdated();
   return { ...issue };
+}
+
+export async function changeLinkedPr(issueId: string, pr: LinkedPr, action: PrAction) {
+  if (isTauriRuntime()) {
+    return invoke<LinkedPr[]>('change_linked_pr', {
+      issueId, repo: pr.repoFullName, number: pr.number, sha: pr.headSha, action,
+    });
+  }
+  const issue = mockSnapshot.issues.find((i) => i.id === issueId);
+  if (!issue) throw new Error('Issue unavailable');
+  issue.linkedPrs = issue.linkedPrs.map((item): LinkedPr =>
+    item.htmlUrl !== pr.htmlUrl ? item : {
+      ...item, state: action === 'close' ? 'CLOSED' : action === 'reopen'
+        ? (item.mergeStateStatus === 'DRAFT' ? 'DRAFT' : 'OPEN') : 'MERGED',
+    });
+  return issue.linkedPrs;
 }

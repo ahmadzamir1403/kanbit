@@ -121,6 +121,7 @@ impl RestIssue {
             column_id,
             project_item_id: None,
             parent_issue_id: None,
+            author_avatar_url: self.user.as_ref().and_then(|u| u.avatar_url.clone()),
             author_login: self.user.map(|u| u.login),
             assignees: self
                 .assignees
@@ -244,42 +245,47 @@ impl GitHubClient {
         let mut seen = HashSet::new();
         let mut repos = Vec::new();
 
-        // 1. Fetch paginated /user/repos (owner, collaborator, organization_member).
-        for page in 1..=5 {
-            let url = format!(
-                "{GITHUB_API_BASE}/user/repos?affiliation=owner,collaborator,organization_member&sort=updated&per_page=100&page={page}"
-            );
-            let resp = self
-                .http()
-                .get(&url)
-                .header(AUTHORIZATION, Self::auth_header(token)?)
-                .header(ACCEPT, "application/vnd.github+json")
-                .send()
-                .await?;
+        let user_repos = async {
+            // 1. Fetch paginated /user/repos (owner, collaborator, organization_member).
+            for page in 1..=5 {
+                let url = format!(
+                    "{GITHUB_API_BASE}/user/repos?affiliation=owner,collaborator,organization_member&sort=updated&per_page=100&page={page}"
+                );
+                let resp = self
+                    .http()
+                    .get(&url)
+                    .header(AUTHORIZATION, Self::auth_header(token)?)
+                    .header(ACCEPT, "application/vnd.github+json")
+                    .send()
+                    .await?;
 
-            let batch: Vec<RestRepo> = self.parse_json_response(resp).await?;
-            let batch_len = batch.len();
-            for r in batch {
-                if seen.insert(r.node_id.clone()) {
-                    repos.push(Repository {
-                        id: r.node_id,
-                        owner: r.owner.login,
-                        name: r.name,
-                        full_name: r.full_name,
-                        is_hidden: false,
-                        open_issue_count: r.open_issues_count.unwrap_or(0),
-                        last_synced_at: None,
-                    });
+                let batch: Vec<RestRepo> = self.parse_json_response(resp).await?;
+                let batch_len = batch.len();
+                for r in batch {
+                    if seen.insert(r.node_id.clone()) {
+                        repos.push(Repository {
+                            id: r.node_id,
+                            owner: r.owner.login,
+                            name: r.name,
+                            full_name: r.full_name,
+                            is_hidden: false,
+                            open_issue_count: r.open_issues_count.unwrap_or(0),
+                            last_synced_at: None,
+                        });
+                    }
+                }
+                if batch_len < 100 {
+                    break;
                 }
             }
-            if batch_len < 100 {
-                break;
-            }
-        }
+            Ok::<_, AppError>(())
+        };
+        let (result, orgs) = tokio::join!(user_repos, self.list_user_orgs(token));
+        result?;
 
         // 2. Also query /user/orgs -> /orgs/{org}/repos concurrently (bounded concurrency 8)
         //    so org repos beyond /user/repos page limits or SSO/org-only memberships are always discovered.
-        match self.list_user_orgs(token).await {
+        match orgs {
             Ok(orgs) => {
                 let sem = Arc::new(Semaphore::new(8));
                 let mut set: JoinSet<Vec<Repository>> = JoinSet::new();
@@ -374,53 +380,50 @@ impl GitHubClient {
         token: &str,
         full_name: &str,
         etag: Option<&str>,
-    ) -> AppResult<ConditionalResponse<Vec<RestIssue>>> {
+    ) -> AppResult<ConditionalResponse<OpenIssuePageSet>> {
         const MAX_ISSUE_PAGES: usize = 10;
-        let first_url = format!(
-            "{GITHUB_API_BASE}/repos/{full_name}/issues?state=open&per_page=100&page=1"
+        let base = format!(
+            "{GITHUB_API_BASE}/repos/{full_name}/issues?state=open&sort=updated&direction=desc&per_page=100"
         );
-        match self
-            .get_conditional_json::<Vec<RestIssue>>(token, &first_url, etag)
-            .await?
-        {
-            ConditionalResponse::NotModified => Ok(ConditionalResponse::NotModified),
-            ConditionalResponse::Modified { data, etag } => {
-                let mut raw_len = data.len();
-                let mut only_issues: Vec<RestIssue> = data
-                    .into_iter()
-                    .filter(|item| item.pull_request.is_none())
-                    .collect();
-
-                let mut page = 2usize;
-                while raw_len == 100 && page <= MAX_ISSUE_PAGES {
-                    let next_url = format!(
-                        "{GITHUB_API_BASE}/repos/{full_name}/issues?state=open&per_page=100&page={page}"
-                    );
-                    match self
-                        .get_conditional_json::<Vec<RestIssue>>(token, &next_url, None)
-                        .await?
-                    {
-                        ConditionalResponse::Modified {
-                            data: next_data, ..
-                        } => {
-                            raw_len = next_data.len();
-                            only_issues.extend(
-                                next_data
-                                    .into_iter()
-                                    .filter(|item| item.pull_request.is_none()),
-                            );
-                            page += 1;
-                        }
-                        ConditionalResponse::NotModified => break,
-                    }
+        let (first, last) = self.get_page::<Vec<RestIssue>>(token, &format!("{base}&page=1"), etag).await?;
+        let ConditionalResponse::Modified { mut data, etag } = first else {
+            return Ok(ConditionalResponse::NotModified);
+        };
+        // Only single-page repositories can be validated with one ETag.
+        let etag = etag.filter(|_| data.len() < 100);
+        let fetch = |page: usize| {
+            let url = format!("{base}&page={page}");
+            async move {
+                let response = self.get_conditional_json::<Vec<RestIssue>>(token, &url, None).await?;
+                match response {
+                    ConditionalResponse::Modified { data, .. } => Ok(data),
+                    ConditionalResponse::NotModified => Err(AppError::Sync("Missing issue page".into())),
                 }
-
-                Ok(ConditionalResponse::Modified {
-                    data: only_issues,
-                    etag,
-                })
+            }
+        };
+        let mut page = 2;
+        let mut full = data.len() == 100;
+        while full && page <= MAX_ISSUE_PAGES {
+            if last.is_some_and(|n| page < n) && page < MAX_ISSUE_PAGES {
+                let (a, b) = tokio::try_join!(fetch(page), fetch(page + 1))?;
+                full = b.len() == 100;
+                data.extend(a);
+                data.extend(b);
+                page += 2;
+            } else {
+                let next = fetch(page).await?;
+                full = next.len() == 100;
+                data.extend(next);
+                page += 1;
             }
         }
+        // A capped result is useful for updates but cannot be used to infer closures.
+        let complete = !full || last.is_some_and(|n| n < page);
+        data.retain(|item| item.pull_request.is_none());
+        Ok(ConditionalResponse::Modified {
+            data: OpenIssuePageSet { issues: data, complete },
+            etag,
+        })
     }
 
     /// Fetches recently closed issues for `owner/repo` sorted by `updated` desc.
@@ -456,27 +459,31 @@ impl GitHubClient {
         &self,
         token: &str,
         login: &str,
-    ) -> AppResult<Vec<String>> {
+        etag: Option<&str>,
+    ) -> AppResult<ConditionalResponse<Vec<String>>> {
         let trimmed = login.trim();
         if trimmed.is_empty() {
-            return Ok(Vec::new());
+            return Ok(ConditionalResponse::NotModified);
         }
 
+        let mut next_tag = None;
         let mut seen = HashSet::new();
         let mut ids = Vec::new();
         for page in 1..=3 {
             let url = format!(
                 "{GITHUB_API_BASE}/search/issues?q=is:issue+is:open+mentions:{trimmed}&per_page=100&page={page}"
             );
-            let resp = self
-                .http()
-                .get(&url)
-                .header(AUTHORIZATION, Self::auth_header(token)?)
-                .header(ACCEPT, "application/vnd.github+json")
-                .send()
-                .await?;
-
-            let parsed: RestSearchIssuesResponse = self.parse_json_response(resp).await?;
+            let tag = if page == 1 { etag } else { None };
+            let parsed = match self.get_conditional_json::<RestSearchIssuesResponse>(token, &url, tag).await? {
+                ConditionalResponse::NotModified => return Ok(ConditionalResponse::NotModified),
+                ConditionalResponse::Modified { data, etag } => {
+                    // A first-page validator cannot represent subsequent pages.
+                    if page == 1 && data.items.len() < 100 {
+                        next_tag = etag;
+                    }
+                    data
+                }
+            };
             let batch_len = parsed.items.len();
             for item in parsed.items {
                 if seen.insert(item.node_id.clone()) {
@@ -487,7 +494,37 @@ impl GitHubClient {
                 break;
             }
         }
-        Ok(ids)
+        Ok(ConditionalResponse::Modified { data: ids, etag: next_tag })
+    }
+
+    pub async fn change_pull_request(
+        &self, token: &str, repo: &str, number: i64, action: &str, sha: &str,
+    ) -> AppResult<String> {
+        validate_repo_full_name(repo)?;
+        let url = format!("{GITHUB_API_BASE}/repos/{repo}/pulls/{number}");
+        let request = match action {
+            "close" | "reopen" => self.http().patch(&url).json(&json!({
+                "state": if action == "close" { "closed" } else { "open" }
+            })),
+            "merge" | "rebase" | "squash" if !sha.is_empty() =>
+                self.http().put(format!("{url}/merge")).json(&json!({
+                    "merge_method": action, "sha": sha
+                })),
+            _ => return Err(AppError::InvalidInput("Invalid pull request action".into())),
+        };
+        let response = request.header(AUTHORIZATION, Self::auth_header(token)?)
+            .header(ACCEPT, "application/vnd.github+json").send().await?;
+        let data: serde_json::Value = self.parse_json_response(response).await?;
+        match action {
+            "close" => Ok("CLOSED".into()),
+            "reopen" if data["draft"] == true => Ok("DRAFT".into()),
+            "reopen" => Ok("OPEN".into()),
+            _ if data["merged"] == true => Ok("MERGED".into()),
+            _ => Err(AppError::GitHubApi {
+                status: 409,
+                message: data["message"].as_str().unwrap_or("Merge rejected").into(),
+            }),
+        }
     }
 
     pub async fn fetch_repo_collaborators(
@@ -1635,4 +1672,9 @@ mod tests {
             None
         );
     }
+}
+
+pub struct OpenIssuePageSet {
+    pub issues: Vec<RestIssue>,
+    pub complete: bool,
 }

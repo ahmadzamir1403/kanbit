@@ -1,3 +1,5 @@
+import { IdleScreensaver } from './components/IdleScreensaver';
+import { SidebarPeek } from './components/SidebarPeek';
 import { useTodayItems } from './lib/useTodayItems';
 import { TodayView, WorkflowRuntime } from './components/Workflow';
 import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
@@ -200,6 +202,10 @@ export function App() {
       )}
 
       <WorkspaceDndProvider>
+        <IdleScreensaver />
+        {(isCompactViewport ? !overlayOpen : !isSidebarOpen) && (
+          <SidebarPeek todayCount={today.attentionItems.length} />
+        )}
         <div className="relative z-10 flex h-full w-full min-w-0 overflow-hidden">
         {!isCompactViewport && isSidebarOpen && (
           <div className="relative flex h-full shrink-0">

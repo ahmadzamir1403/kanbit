@@ -62,7 +62,15 @@ export interface UserRef {
   avatarUrl?: string | null;
 }
 
+export type PrAction = 'merge' | 'squash' | 'rebase' | 'close' | 'reopen';
+
 export interface LinkedPr {
+  repoFullName?: string | null;
+  headSha?: string | null;
+  mergeable?: string | null;
+  mergeStateStatus?: string | null;
+  reviewDecision?: string | null;
+  checksState?: string | null;
   number: number;
   title: string;
   state: 'OPEN' | 'MERGED' | 'CLOSED' | 'DRAFT';
@@ -103,6 +111,7 @@ export interface Issue {
   projectItemId: string | null;
   parentIssueId: string | null;
   authorLogin: string | null;
+  authorAvatarUrl?: string | null;
   assignees: UserRef[];
   labels: IssueLabel[];
   linkedPrs: LinkedPr[];

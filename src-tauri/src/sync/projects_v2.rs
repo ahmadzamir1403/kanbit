@@ -97,6 +97,7 @@ impl StatusBackend for ProjectsV2Backend {
         Ok(SyncBatch {
             repositories: all_repos,
             issues: all_issues,
+            persisted_issue_ids: Default::default(),
             next_cursor: max_updated_at,
             synced_repos: unique_repo_count,
         })

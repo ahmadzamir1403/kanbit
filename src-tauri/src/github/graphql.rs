@@ -235,7 +235,7 @@ impl GitHubClient {
             query ProjectItems($projectId: ID!, $after: String) {
               node(id: $projectId) {
                 ... on ProjectV2 {
-                  items(first: 50, after: $after) {
+                  items(first: 100, after: $after) {
                     pageInfo {
                       hasNextPage
                       endCursor
@@ -263,7 +263,7 @@ impl GitHubClient {
                             totalCount
                           }
                           author {
-                            login
+                            login avatarUrl
                           }
                           repository {
                             id
@@ -286,12 +286,11 @@ impl GitHubClient {
                               description
                             }
                           }
-                          closedByPullRequestsReferences(first: 10) {
+                          closedByPullRequestsReferences(includeClosedPrs: true, first: 10) {
                             nodes {
-                              number
-                              title
-                              state
-                              url
+                              number title state url isDraft headRefOid
+                              repository { nameWithOwner }
+                              mergeable mergeStateStatus reviewDecision
                             }
                           }
                           blockedBy(first: 25) {
@@ -435,14 +434,7 @@ impl GitHubClient {
                     .as_array()
                     .map(|arr| {
                         arr.iter()
-                            .filter_map(|pr| {
-                                Some(LinkedPr {
-                                    number: pr["number"].as_i64()?,
-                                    title: pr["title"].as_str().unwrap_or_default().to_string(),
-                                    state: pr["state"].as_str().unwrap_or("OPEN").to_string(),
-                                    html_url: pr["url"].as_str().unwrap_or_default().to_string(),
-                                })
-                            })
+                            .filter_map(parse_linked_pr)
                             .collect()
                     })
                     .unwrap_or_default();
@@ -482,6 +474,7 @@ impl GitHubClient {
                     column_id,
                     project_item_id: Some(item_id),
                     parent_issue_id: None,
+                    author_avatar_url: content["author"]["avatarUrl"].as_str().map(str::to_owned),
                     author_login: content["author"]["login"].as_str().map(ToOwned::to_owned),
                     assignees,
                     labels,
@@ -618,12 +611,12 @@ impl GitHubClient {
                       url
                     }
                   }
-                  closedByPullRequestsReferences(first: 15) {
+                  closedByPullRequestsReferences(includeClosedPrs: true, first: 15) {
                     nodes {
-                      number
-                      title
-                      state
-                      url
+                      number title state url isDraft headRefOid
+                      repository { nameWithOwner }
+                      mergeable mergeStateStatus reviewDecision
+                      commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
                     }
                   }
                 }
@@ -665,14 +658,7 @@ impl GitHubClient {
             .as_array()
             .map(|arr| {
                 arr.iter()
-                    .filter_map(|pr| {
-                        Some(LinkedPr {
-                            number: pr["number"].as_i64()?,
-                            title: pr["title"].as_str().unwrap_or_default().to_string(),
-                            state: pr["state"].as_str().unwrap_or("OPEN").to_string(),
-                            html_url: pr["url"].as_str().unwrap_or_default().to_string(),
-                        })
-                    })
+                    .filter_map(parse_linked_pr)
                     .collect()
             })
             .unwrap_or_default();
@@ -717,12 +703,11 @@ impl GitHubClient {
                       }
                     }
                   }
-                  closedByPullRequestsReferences(first: 10) {
+                  closedByPullRequestsReferences(includeClosedPrs: true, first: 10) {
                     nodes {
-                      number
-                      title
-                      state
-                      url
+                      number title state url isDraft headRefOid
+                      repository { nameWithOwner }
+                      mergeable mergeStateStatus reviewDecision
                     }
                   }
                   comments(last: 3) {
@@ -744,9 +729,23 @@ impl GitHubClient {
         "#;
 
         let mut results = Vec::new();
-        for chunk in issue_ids.chunks(50) {
+        for pair in issue_ids.chunks(100) {
+            let (left, right) = pair.split_at(pair.len().min(50));
+            let (a, b) = tokio::try_join!(
+                self.enrich_chunk(token, QUERY, left),
+                self.enrich_chunk(token, QUERY, right)
+            )?;
+            results.extend(a);
+            results.extend(b);
+        }
+        Ok(results)
+    }
+
+    async fn enrich_chunk(&self, token: &str, query: &str, chunk: &[String]) -> AppResult<Vec<IssueEnrichment>> {
+        let mut results = Vec::new();
+        if !chunk.is_empty() {
             let data: Value = self
-                .execute_graphql(token, QUERY, json!({ "ids": chunk }))
+                .execute_graphql(token, query, json!({ "ids": chunk }))
                 .await?;
 
             if let Some(nodes) = data["nodes"].as_array() {
@@ -762,14 +761,7 @@ impl GitHubClient {
                         .as_array()
                         .map(|arr| {
                             arr.iter()
-                                .filter_map(|pr| {
-                                    Some(LinkedPr {
-                                        number: pr["number"].as_i64()?,
-                                        title: pr["title"].as_str().unwrap_or_default().to_string(),
-                                        state: pr["state"].as_str().unwrap_or("OPEN").to_string(),
-                                        html_url: pr["url"].as_str().unwrap_or_default().to_string(),
-                                    })
-                                })
+                                .filter_map(parse_linked_pr)
                                 .collect()
                         })
                         .unwrap_or_default();
@@ -874,4 +866,29 @@ fn parse_project_summary(node: &Value, owner: &str) -> Option<ProjectV2Summary> 
         status_field_id,
         is_active: false,
     })
+}
+
+fn parse_linked_pr(pr: &Value) -> Option<LinkedPr> {
+    let state = pr["state"].as_str()?;
+    let draft = state == "OPEN" && pr["isDraft"] == true;
+    Some(LinkedPr {
+        number: pr["number"].as_i64()?,
+        title: pr["title"].as_str()?.to_owned(),
+        html_url: pr["url"].as_str()?.to_owned(),
+        state: if draft { "DRAFT" } else { state }.to_owned(),
+        repo_full_name: pr["repository"]["nameWithOwner"].as_str().map(str::to_owned),
+        head_sha: pr["headRefOid"].as_str().map(str::to_owned),
+        mergeable: pr["mergeable"].as_str().map(str::to_owned),
+        merge_state_status: pr["mergeStateStatus"].as_str().map(str::to_owned),
+        review_decision: pr["reviewDecision"].as_str().map(str::to_owned),
+        checks_state: pr.pointer("/commits/nodes/0/commit/statusCheckRollup/state").and_then(Value::as_str).map(str::to_owned),
+    })
+}
+
+#[test]
+fn linked_pr_cache_and_draft() {
+    let legacy = json!({"number":1,"title":"Test","htmlUrl":"url","state":"OPEN"});
+    assert!(serde_json::from_value::<LinkedPr>(legacy).unwrap().head_sha.is_none());
+    let draft = json!({"number":1,"title":"Test","url":"url","state":"OPEN","isDraft":true});
+    assert_eq!(parse_linked_pr(&draft).unwrap().state, "DRAFT");
 }

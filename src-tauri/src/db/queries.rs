@@ -149,6 +149,13 @@ pub fn set_repository_hidden(conn: &Connection, repo_id: &str, hidden: bool) -> 
     Ok(())
 }
 
+pub fn repository_etags(conn: &Connection) -> AppResult<HashMap<String, String>> {
+    let mut stmt = conn.prepare("SELECT id, etag FROM repositories WHERE etag IS NOT NULL")?;
+    let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+#[cfg(test)]
 pub fn get_repository_etag(conn: &Connection, repo_id: &str) -> AppResult<Option<String>> {
     let etag = conn
         .query_row(
@@ -169,7 +176,7 @@ pub fn update_repository_sync_meta(
 ) -> AppResult<()> {
     conn.execute(
         "UPDATE repositories
-         SET etag = COALESCE(?1, etag), last_synced_at = ?2
+         SET etag = ?1, last_synced_at = ?2
          WHERE id = ?3",
         params![etag, last_synced_at, repo_id],
     )?;
@@ -432,8 +439,8 @@ fn upsert_issue_with_protection(
         "INSERT INTO issues (
             id, repo_id, number, title, body, state, column_id, project_item_id,
             parent_issue_id, author_login, assignees_json, labels_json, linked_prs_json,
-            dependencies_json, html_url, created_at, updated_at, comments_count, seen_comments_count
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?18)
+            dependencies_json, html_url, created_at, updated_at, comments_count, seen_comments_count, author_avatar_url
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?18, ?19)
         ON CONFLICT(id) DO UPDATE SET
             title = issues.title,
             body = issues.body,
@@ -441,6 +448,8 @@ fn upsert_issue_with_protection(
             column_id = issues.column_id,
             project_item_id = COALESCE(excluded.project_item_id, issues.project_item_id),
             parent_issue_id = COALESCE(excluded.parent_issue_id, issues.parent_issue_id),
+            enriched_at = CASE WHEN issues.updated_at = excluded.updated_at THEN issues.enriched_at END,
+            author_avatar_url = COALESCE(excluded.author_avatar_url, issues.author_avatar_url),
             author_login = COALESCE(excluded.author_login, issues.author_login),
             assignees_json = issues.assignees_json,
             labels_json = issues.labels_json,
@@ -466,8 +475,8 @@ fn upsert_issue_with_protection(
         "INSERT INTO issues (
             id, repo_id, number, title, body, state, column_id, project_item_id,
             parent_issue_id, author_login, assignees_json, labels_json, linked_prs_json,
-            dependencies_json, html_url, created_at, updated_at, comments_count, seen_comments_count
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?18)
+            dependencies_json, html_url, created_at, updated_at, comments_count, seen_comments_count, author_avatar_url
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?18, ?19)
         ON CONFLICT(id) DO UPDATE SET
             title = excluded.title,
             body = excluded.body,
@@ -475,6 +484,8 @@ fn upsert_issue_with_protection(
             column_id = COALESCE(excluded.column_id, issues.column_id),
             project_item_id = COALESCE(excluded.project_item_id, issues.project_item_id),
             parent_issue_id = COALESCE(excluded.parent_issue_id, issues.parent_issue_id),
+            enriched_at = CASE WHEN issues.updated_at = excluded.updated_at THEN issues.enriched_at END,
+            author_avatar_url = COALESCE(excluded.author_avatar_url, issues.author_avatar_url),
             author_login = COALESCE(excluded.author_login, issues.author_login),
             assignees_json = excluded.assignees_json,
             labels_json = excluded.labels_json,
@@ -519,6 +530,7 @@ fn upsert_issue_with_protection(
             issue.created_at,
             issue.updated_at,
             issue.comments_count,
+            issue.author_avatar_url,
         ],
     )?;
     Ok(())
@@ -757,13 +769,14 @@ pub fn record_cross_owner_transfer(
 }
 
 /// Lists open GitHub-backed issue node IDs (excluding unsynced local issues) for batched enrichment.
-pub fn list_open_remote_issue_ids(conn: &Connection, limit: usize) -> AppResult<Vec<String>> {
+pub fn issues_due_for_enrichment(conn: &Connection, limit: usize) -> AppResult<Vec<String>> {
     let mut stmt = conn.prepare(
         "SELECT i.id
          FROM issues i
          INNER JOIN repositories r ON r.id = i.repo_id
          WHERE i.state = 'OPEN' AND i.number > 0 AND r.is_hidden = 0
-         ORDER BY i.updated_at DESC
+           AND (i.enriched_at IS NULL OR i.enriched_at <= datetime('now', '-10 minutes'))
+         ORDER BY i.enriched_at, i.updated_at DESC
          LIMIT ?1",
     )?;
     let rows = stmt.query_map([limit as i64], |row| row.get::<_, String>(0))?;
@@ -791,7 +804,7 @@ pub fn list_closed_issues_for_repos(
                 i.html_url, i.created_at, i.updated_at,
                 EXISTS(SELECT 1 FROM pinned_items p WHERE p.issue_id = i.id),
                 EXISTS(SELECT 1 FROM hidden_issues h WHERE h.issue_id = i.id),
-                i.comments_count, i.seen_comments_count
+                i.comments_count, i.seen_comments_count, i.author_avatar_url
          FROM issues i
          INNER JOIN repositories r ON r.id = i.repo_id
          WHERE i.state = 'CLOSED'
@@ -809,6 +822,7 @@ pub fn list_closed_issues_for_repos(
             column_id: row.get(7)?,
             project_item_id: row.get(8)?,
             parent_issue_id: row.get(9)?,
+            author_avatar_url: row.get(22)?,
             author_login: row.get(10)?,
             assignees_json: row.get(11)?,
             labels_json: row.get(12)?,
@@ -887,6 +901,7 @@ struct RawIssueRow {
     column_id: Option<String>,
     project_item_id: Option<String>,
     parent_issue_id: Option<String>,
+    author_avatar_url: Option<String>,
     author_login: Option<String>,
     assignees_json: String,
     labels_json: String,
@@ -921,6 +936,7 @@ fn raw_row_to_issue(raw: RawIssueRow, sub_issues: Vec<SubIssueRef>) -> Issue {
         column_id: raw.column_id,
         project_item_id: raw.project_item_id,
         parent_issue_id: raw.parent_issue_id,
+        author_avatar_url: raw.author_avatar_url,
         author_login: raw.author_login,
         assignees,
         labels,
@@ -947,7 +963,7 @@ pub fn get_issue_by_id(conn: &Connection, issue_id: &str) -> AppResult<Issue> {
                     i.html_url, i.created_at, i.updated_at,
                     EXISTS(SELECT 1 FROM pinned_items p WHERE p.issue_id = i.id),
                     EXISTS(SELECT 1 FROM hidden_issues h WHERE h.issue_id = i.id),
-                    i.comments_count, i.seen_comments_count
+                    i.comments_count, i.seen_comments_count, i.author_avatar_url
              FROM issues i
              INNER JOIN repositories r ON r.id = i.repo_id
              WHERE i.id = ?1",
@@ -964,6 +980,7 @@ pub fn get_issue_by_id(conn: &Connection, issue_id: &str) -> AppResult<Issue> {
                     column_id: row.get(7)?,
                     project_item_id: row.get(8)?,
                     parent_issue_id: row.get(9)?,
+                    author_avatar_url: row.get(22)?,
                     author_login: row.get(10)?,
                     assignees_json: row.get(11)?,
                     labels_json: row.get(12)?,
@@ -1054,7 +1071,7 @@ pub fn get_board_snapshot(
                 i.html_url, i.created_at, i.updated_at,
                 EXISTS(SELECT 1 FROM pinned_items p WHERE p.issue_id = i.id),
                 EXISTS(SELECT 1 FROM hidden_issues h WHERE h.issue_id = i.id),
-                i.comments_count, i.seen_comments_count,
+                i.comments_count, i.seen_comments_count, i.author_avatar_url,
                 r.is_hidden
          FROM issues i
          INNER JOIN repositories r ON r.id = i.repo_id
@@ -1074,6 +1091,7 @@ pub fn get_board_snapshot(
             column_id: row.get(7)?,
             project_item_id: row.get(8)?,
             parent_issue_id: row.get(9)?,
+            author_avatar_url: row.get(22)?,
             author_login: row.get(10)?,
             assignees_json: row.get(11)?,
             labels_json: row.get(12)?,
@@ -1087,7 +1105,7 @@ pub fn get_board_snapshot(
             comments_count: row.get::<_, u32>(20)?,
             seen_comments_count: row.get::<_, Option<u32>>(21)?,
         };
-        let repo_hidden = row.get::<_, i64>(22)? != 0;
+        let repo_hidden = row.get::<_, i64>(23)? != 0;
         Ok((raw, repo_hidden))
     })?;
 
@@ -1497,7 +1515,7 @@ pub fn list_hidden_issues(conn: &Connection) -> AppResult<Vec<Issue>> {
                 i.html_url, i.created_at, i.updated_at,
                 EXISTS(SELECT 1 FROM pinned_items p WHERE p.issue_id = i.id),
                 1,
-                i.comments_count, i.seen_comments_count
+                i.comments_count, i.seen_comments_count, i.author_avatar_url
          FROM hidden_issues h
          INNER JOIN issues i ON i.id = h.issue_id
          INNER JOIN repositories r ON r.id = i.repo_id
@@ -1516,6 +1534,7 @@ pub fn list_hidden_issues(conn: &Connection) -> AppResult<Vec<Issue>> {
             column_id: row.get(7)?,
             project_item_id: row.get(8)?,
             parent_issue_id: row.get(9)?,
+            author_avatar_url: row.get(22)?,
             author_login: row.get(10)?,
             assignees_json: row.get(11)?,
             labels_json: row.get(12)?,
@@ -1618,6 +1637,7 @@ pub fn create_issue_local(
         column_id,
         project_item_id: None,
         parent_issue_id: None,
+        author_avatar_url: None,
         author_login: author_login.map(ToOwned::to_owned),
         assignees,
         labels,
@@ -1767,6 +1787,30 @@ mod tests {
         };
         upsert_repository(conn, &repo, Some("W/\"etag-1\"")).unwrap();
         repo
+    }
+
+    #[test]
+    fn sync_cache_preserves_avatars_and_refreshes_changed_issues() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_conn(|conn| {
+            let repo = seed_repo(conn);
+            assert_eq!(repository_etags(conn)?[&repo.id], get_repository_etag(conn, &repo.id)?.unwrap());
+            let mut issue = make_remote_issue(
+                "i1", &repo.id, &repo.full_name, 1, "test", "", IssueState::Open,
+                None, Some("alice"), &[], &[],
+            );
+            issue.author_avatar_url = Some("https://avatars.githubusercontent.com/u/1".into());
+            upsert_issues_batch(conn, &[issue.clone()])?;
+            assert_eq!(get_issue_by_id(conn, "i1")?.author_avatar_url, issue.author_avatar_url);
+            assert_eq!(issues_due_for_enrichment(conn, 1)?, vec!["i1"]);
+            conn.execute("UPDATE issues SET enriched_at = datetime('now')", [])?;
+            upsert_issues_batch(conn, &[issue.clone()])?;
+            assert!(issues_due_for_enrichment(conn, 1)?.is_empty());
+            issue.updated_at = "2030-01-01T00:00:00Z".into();
+            upsert_issues_batch(conn, &[issue])?;
+            assert_eq!(issues_due_for_enrichment(conn, 1)?, vec!["i1"]);
+            Ok(())
+        }).unwrap();
     }
 
     #[test]
@@ -1976,6 +2020,7 @@ mod tests {
             column_id: column_id.map(ToOwned::to_owned),
             project_item_id: None,
             parent_issue_id: None,
+            author_avatar_url: None,
             author_login: author.map(ToOwned::to_owned),
             assignees: assignees
                 .iter()
@@ -2348,6 +2393,7 @@ mod tests {
                     title: "Fix PR".to_string(),
                     state: "OPEN".to_string(),
                     html_url: "https://github.com/Utopiaspace/sales-module/pull/77".to_string(),
+                    ..Default::default()
                 }];
                 update_issue_linked_prs(conn, &issue_id, &enriched_prs)?;
 

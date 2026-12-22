@@ -51,7 +51,11 @@ pub fn delete_token() -> AppResult<()> {
 
 fn save_auth_meta(db: &Database, state: &AuthState) -> AppResult<()> {
     let serialized = serde_json::to_string(state)?;
-    db.with_conn(|conn| queries::set_setting(conn, AUTH_META_KEY, &serialized))
+    db.with_conn(|conn| {
+        queries::set_setting(conn, "mentions_etag", "")?;
+        queries::set_setting(conn, "repos_discovered_at", "0")?;
+        queries::set_setting(conn, AUTH_META_KEY, &serialized)
+    })
 }
 
 fn load_auth_meta(db: &Database) -> AppResult<Option<AuthState>> {

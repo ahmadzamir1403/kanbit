@@ -1,3 +1,4 @@
+import { UserAvatar } from './UserAvatar';
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from 'react';
 import {
   Check,
@@ -95,6 +96,7 @@ export function SettingsModal() {
   const isRefreshingCatalog = useBoardStore((s) => s.isRefreshingCatalog);
   const appearance = useBoardStore((s) => s.appearance);
   const customBackgroundUrl = useBoardStore((s) => s.customBackgroundUrl);
+  const idleMinutes = useBoardStore((s) => s.idleMinutes);
   const dragOutsideToPasteLink = useBoardStore((s) => s.dragOutsideToPasteLink);
 
   const closeSettingsModal = useBoardStore((s) => s.closeSettingsModal);
@@ -347,14 +349,8 @@ export function SettingsModal() {
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5 py-2.5">
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <ShieldCheck
-                    className={[
-                      'h-4 w-4 shrink-0',
-                      auth.authenticated
-                        ? 'text-[var(--status-open)]'
-                        : 'text-[var(--text-muted)]',
-                    ].join(' ')}
-                  />
+                  {auth.username ? <UserAvatar login={auth.username} url={auth.avatarUrl} size={28} />
+                    : <ShieldCheck className="h-4 w-4 text-[var(--text-muted)]" />}
                   <span className="font-medium text-[var(--text-primary)]">
                     {auth.authenticated && auth.username
                       ? `Signed in as @${auth.username}`
@@ -734,6 +730,15 @@ export function SettingsModal() {
             <h3 className="text-[14px] font-semibold text-[var(--text-primary)]">
               Workflow & interactions
             </h3>
+            <div className="my-3 flex items-center gap-3 text-[13px]">
+              <label className="flex-1" htmlFor="idle-time">Idle animation</label>
+              <select id="idle-time" className="rounded bg-[var(--bg-surface)] px-2 py-1"
+                value={idleMinutes} onChange={(e) => useBoardStore.getState().setIdleMinutes(Number(e.target.value))}>
+                {[0, 1, 3, 5, 10, 15].map(m => <option key={m} value={m}>{m ? m + ' min' : 'Off'}</option>)}
+              </select>
+              <button type="button" className="text-[var(--accent-hover)]"
+                onClick={() => useBoardStore.setState({ previewIdle: true })}>Preview</button>
+            </div>
 
             <label className="flex cursor-pointer items-start justify-between gap-4 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5 py-2.5 hover:border-[var(--border-strong)] ui-transition-colors">
               <div className="min-w-0">

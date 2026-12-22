@@ -1,11 +1,9 @@
-use std::collections::HashMap;
-
 use async_trait::async_trait;
 
 use crate::db::Database;
 use crate::error::SyncError;
 use crate::github::GitHubClient;
-use crate::models::{BoardColumn, Issue};
+use crate::models::BoardColumn;
 use crate::sync::labels::LabelsBackend;
 use crate::sync::projects_v2::ProjectsV2Backend;
 use crate::sync::{StatusBackend, SyncBatch};
@@ -43,24 +41,16 @@ impl StatusBackend for HybridBackend {
     }
 
     async fn fetch_items(&self, cursor: Option<&str>, app: Option<&tauri::AppHandle>) -> Result<SyncBatch, SyncError> {
-        let project_batch = self.projects.fetch_items(cursor, app).await?;
-        let label_batch = self.labels.fetch_items(None, app).await?;
-
-        // Merge issues by GitHub node_id, letting Project v2 status & project_item_id take precedence.
-        let mut by_id: HashMap<String, Issue> = HashMap::new();
-        for issue in label_batch.issues {
-            by_id.insert(issue.id.clone(), issue);
-        }
-        for issue in project_batch.issues {
-            by_id.insert(issue.id.clone(), issue);
-        }
-
-        let mut repositories = project_batch.repositories;
-        repositories.extend(label_batch.repositories);
+        // Label rows are already persisted. Apply project overrides last.
+        let (project_batch, label_batch) = tokio::try_join!(
+            self.projects.fetch_items(cursor, app),
+            self.labels.fetch_items(None, app)
+        )?;
 
         Ok(SyncBatch {
-            repositories,
-            issues: by_id.into_values().collect(),
+            repositories: project_batch.repositories,
+            issues: project_batch.issues,
+            persisted_issue_ids: label_batch.persisted_issue_ids,
             next_cursor: project_batch.next_cursor,
             synced_repos: project_batch.synced_repos.max(label_batch.synced_repos),
         })

@@ -106,16 +106,17 @@ impl StatusBackend for LabelsBackend {
     async fn fetch_items(&self, _cursor: Option<&str>, app: Option<&tauri::AppHandle>) -> Result<SyncBatch, SyncError> {
         let columns = self.fetch_columns().await?;
 
-        // Refresh repository discovery whenever tracked_repo_ids is empty so newly authorized
-        // orgs/repos (e.g. after switching auth method) are always discovered while preserving
-        // existing `is_hidden` preferences via `upsert_repositories_batch`.
-        let mut discovered_repos = Vec::new();
-        if self.tracked_repo_ids.is_empty() {
+        let discovery_due = self.db.with_conn(|conn| {
+            let last = queries::get_setting(conn, "repos_discovered_at")?
+                .and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+            Ok(Utc::now().timestamp() - last >= 900 || queries::list_repositories(conn, true)?.is_empty())
+        })?;
+        if self.tracked_repo_ids.is_empty() && discovery_due {
             match self.github.list_user_repos(&self.token).await {
                 Ok(remote_repos) => {
                     self.db
                         .with_conn(|conn| queries::upsert_repositories_batch(conn, &remote_repos))?;
-                    discovered_repos = remote_repos;
+                    self.db.with_conn(|conn| queries::set_setting(conn, "repos_discovered_at", &Utc::now().timestamp().to_string()))?;
                 }
                 Err(err) => {
                     warn!("Repository discovery failed during label sync, using cached repos: {err}");
@@ -164,6 +165,7 @@ impl StatusBackend for LabelsBackend {
                 repo_id: String,
                 repo_full_name: String,
                 etag: Option<String>,
+                complete: bool,
                 open_issue_ids: Vec<String>,
                 clear_dep_ids: Vec<String>,
                 issues: Vec<crate::models::Issue>,
@@ -177,10 +179,9 @@ impl StatusBackend for LabelsBackend {
         }
 
         let mut set: JoinSet<RepoFetchOutcome> = JoinSet::new();
+        let mut etags = self.db.with_conn(queries::repository_etags)?;
         for repo in repos {
-            let existing_etag = self
-                .db
-                .with_conn(|conn| queries::get_repository_etag(conn, &repo.id))?;
+            let existing_etag = etags.remove(&repo.id);
             let github = self.github.clone();
             let token = self.token.clone();
             let cols = columns_arc.clone();
@@ -200,6 +201,8 @@ impl StatusBackend for LabelsBackend {
                         repo_full_name: repo.full_name,
                     },
                     Ok(ConditionalResponse::Modified { data, etag }) => {
+                        let complete = data.complete;
+                        let data = data.issues;
                         let mut open_issue_ids = Vec::with_capacity(data.len());
                         let mut clear_dep_ids = Vec::new();
                         let mut mapped = Vec::with_capacity(data.len());
@@ -230,6 +233,7 @@ impl StatusBackend for LabelsBackend {
                             repo_id: repo.id,
                             repo_full_name: repo.full_name,
                             etag,
+                            complete,
                             open_issue_ids,
                             clear_dep_ids,
                             issues: mapped,
@@ -247,11 +251,12 @@ impl StatusBackend for LabelsBackend {
             });
         }
 
-        let mut issues = Vec::new();
+        let mut persisted_issue_ids = std::collections::HashSet::new();
+        let mut pending = Vec::new();
         let mut synced_repos = 0usize;
         let mut completed_repos = 0usize;
         while let Some(joined) = set.join_next().await {
-            let Ok(outcome) = joined else { continue; };
+            let outcome = joined.unwrap_or(RepoFetchOutcome::Skipped);
             completed_repos += 1;
             let (repo_id, repo_full_name, error, issues_count) = match &outcome {
                 RepoFetchOutcome::Modified {
@@ -282,47 +287,54 @@ impl StatusBackend for LabelsBackend {
                 RepoFetchOutcome::Skipped => (None, None, None, None),
             };
 
-            // Apply per-repo sync metadata, reconciliation, and issue upserts atomically as each repo completes.
-            self.db.with_conn(|conn| {
-                let tx = rusqlite::Transaction::new_unchecked(
-                    conn,
-                    rusqlite::TransactionBehavior::Immediate,
-                )?;
-                match outcome {
-                    RepoFetchOutcome::NotModified { repo_id, .. } => {
-                        queries::update_repository_sync_meta(&tx, &repo_id, None, &now)?;
-                        synced_repos += 1;
-                    }
-                    RepoFetchOutcome::Modified {
-                        repo_id,
-                        etag,
-                        open_issue_ids,
-                        clear_dep_ids,
-                        issues: repo_issues,
-                        ..
-                    } => {
-                        queries::mark_missing_open_issues_closed(&tx, &repo_id, &open_issue_ids)?;
-                        queries::update_repository_sync_meta(
-                            &tx,
-                            &repo_id,
-                            etag.as_deref(),
-                            &now,
-                        )?;
-                        queries::upsert_issues_in_tx(&tx, &repo_issues)?;
-                        if !clear_dep_ids.is_empty() {
-                            let empty_deps = IssueDependencies::default();
-                            for dep_id in &clear_dep_ids {
-                                queries::update_issue_dependencies(&tx, dep_id, &empty_deps)?;
+            pending.push(outcome);
+            if pending.len() >= 16 || set.is_empty() {
+                self.db.with_conn(|conn| {
+                    let tx = rusqlite::Transaction::new_unchecked(
+                        conn,
+                        rusqlite::TransactionBehavior::Immediate,
+                    )?;
+                    for outcome in pending.drain(..) {
+                        match outcome {
+                            RepoFetchOutcome::NotModified { repo_id, .. } => {
+                                tx.execute("UPDATE repositories SET last_synced_at = ?1 WHERE id = ?2", [&now, &repo_id])?;
+                                synced_repos += 1;
                             }
+                            RepoFetchOutcome::Modified {
+                                repo_id,
+                                etag,
+                                complete,
+                                open_issue_ids,
+                                clear_dep_ids,
+                                issues: repo_issues,
+                                ..
+                            } => {
+                                if complete {
+                                    queries::mark_missing_open_issues_closed(&tx, &repo_id, &open_issue_ids)?;
+                                }
+                                queries::update_repository_sync_meta(
+                                    &tx,
+                                    &repo_id,
+                                    etag.as_deref(),
+                                    &now,
+                                )?;
+                                queries::upsert_issues_in_tx(&tx, &repo_issues)?;
+                                if !clear_dep_ids.is_empty() {
+                                    let empty_deps = IssueDependencies::default();
+                                    for dep_id in &clear_dep_ids {
+                                        queries::update_issue_dependencies(&tx, dep_id, &empty_deps)?;
+                                    }
+                                }
+                                persisted_issue_ids.extend(open_issue_ids);
+                                synced_repos += 1;
+                            }
+                            RepoFetchOutcome::Failed { .. } | RepoFetchOutcome::Skipped => {}
                         }
-                        issues.extend(repo_issues);
-                        synced_repos += 1;
                     }
-                    RepoFetchOutcome::Failed { .. } | RepoFetchOutcome::Skipped => {}
-                }
-                tx.commit()?;
-                Ok(())
-            })?;
+                    tx.commit()?;
+                    Ok(())
+                })?;
+            }
 
             if let Some(handle) = app {
                 let _ = handle.emit(
@@ -341,12 +353,12 @@ impl StatusBackend for LabelsBackend {
                         issues_count,
                     },
                 );
-                let _ = handle.emit("board:updated", ());
             }
         }
         Ok(SyncBatch {
-            repositories: discovered_repos,
-            issues,
+            repositories: Vec::new(),
+            persisted_issue_ids,
+            issues: Vec::new(),
             next_cursor: None,
             synced_repos,
         })
