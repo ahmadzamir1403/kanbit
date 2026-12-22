@@ -146,3 +146,22 @@
     transition-duration: 70ms;
   }
 }
+
+.sync-hud-pill[data-sync] { border-color: var(--accent-border); box-shadow: 0 0 8px var(--accent-subtle); }
+@media (prefers-reduced-motion: no-preference) {
+  .sync-core > * { transform-origin: center; }
+  .sync-core .reticle { transition: transform .24s ease; }
+  .sync-hud-pill:hover [data-state="idle"] .reticle { transform: rotate(30deg) scale(.93); }
+  .sync-core[data-state="syncing"] .orbit { animation: hud-orbit 1.6s linear infinite; }
+  .sync-core[data-state="syncing"] .reticle { animation: hud-orbit 1.1s linear infinite reverse; }
+  .sync-core[data-state="idle"] .crystal { animation: hud-pulse 3s ease-in-out infinite; }
+  .sync-core[data-state="syncing"] .crystal { animation: hud-pulse .85s ease-in-out infinite; }
+  .sync-core[data-state="warning"] .crystal { animation: hud-pulse 1.8s ease-in-out infinite; }
+  .sync-core .burst { animation: hud-lock-burst .45s ease-out; }
+  @keyframes hud-orbit { to { transform: rotate(360deg); } }
+  @keyframes hud-pulse { 50% { transform: scale(1.14); filter: drop-shadow(0 0 2px currentColor); } }
+  @keyframes hud-lock-burst {
+    from { opacity: .95; transform: scale(.55); }
+    to { opacity: 0; transform: scale(1.65); }
+  }
+}

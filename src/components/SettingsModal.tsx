@@ -97,6 +97,7 @@ export function SettingsModal() {
   const appearance = useBoardStore((s) => s.appearance);
   const customBackgroundUrl = useBoardStore((s) => s.customBackgroundUrl);
   const idleMinutes = useBoardStore((s) => s.idleMinutes);
+  const minimizeToTopEdge = useBoardStore(s => s.minimizeToTopEdge);
   const dragOutsideToPasteLink = useBoardStore((s) => s.dragOutsideToPasteLink);
 
   const closeSettingsModal = useBoardStore((s) => s.closeSettingsModal);
@@ -757,6 +758,20 @@ export function SettingsModal() {
                 className="mt-1 h-4 w-4 shrink-0 cursor-pointer rounded accent-[var(--accent)]"
               />
             </label>
+
+            {/Windows/i.test(navigator.userAgent) && (
+              <label className="flex cursor-pointer items-start justify-between gap-4 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5 py-2.5 hover:border-[var(--border-strong)] ui-transition-colors">
+                <span className="font-medium text-[var(--text-primary)]">
+                  Minimize to top edge
+                  <span className="mt-0.5 block text-[13px] font-normal leading-snug text-[var(--text-muted)]">
+                    Move the pointer to the top center of the screen and click Kanbit to restore.
+                  </span>
+                </span>
+                <input type="checkbox" aria-label="Minimize to top edge" checked={minimizeToTopEdge}
+                  onChange={e => useBoardStore.getState().setMinimizeToTopEdge(e.target.checked)}
+                  className="mt-1 h-4 w-4 shrink-0 cursor-pointer accent-[var(--accent)]" />
+              </label>
+            )}
           </section>
 
           {/* Section 4: Sync Mode & Schedule */}

@@ -249,7 +249,7 @@ export function isReminderDue(
 }
 
 // Match a whole GitHub login, excluding email addresses, longer logins and team handles.
-function mentionsLogin(text: string, login: string): boolean {
+export function mentionsLogin(text: string, login: string): boolean {
   for (const match of text.matchAll(/(?:^|[^\w@])@([\w-]+)(?![\w/-])/g)) {
     if (match[1].toLowerCase() === login) return true;
   }

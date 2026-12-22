@@ -58,20 +58,21 @@ export function useTodayItems() {
   );
 
   const { attentionItems, snoozedItems } = useMemo(() => {
-    const attention: Array<{ issue: Issue; reasons: TodayReason[]; columnName: string }> = [];
+    const attention: Array<{ issue: Issue; reasons: TodayReason[]; columnName: string; comments: IssueComment[] }> = [];
     const snoozed: Array<{ issue: Issue; snoozeUntil: string }> = [];
 
     for (const issue of allIssues) {
       if (issue.state !== 'OPEN') continue;
       const f = fields[issue.id];
       const columnName = issue.columnId ? (colNames.get(issue.columnId) ?? '') : '';
+      const comments = discussion(contexts[issue.id]?.comments, snapshot.recentComments?.[issue.id]);
       const reasons = todayReasons(
         issue,
         {
           dependencies: issue.dependencies ?? { blocks: [], blockedBy: [] },
           linkedPrs: issue.linkedPrs,
           subIssues: issue.subIssues,
-          comments: discussion(contexts[issue.id]?.comments, snapshot.recentComments?.[issue.id]),
+          comments,
         },
         f,
         columnName,
@@ -79,7 +80,7 @@ export function useTodayItems() {
         now,
       );
       if (reasons.length > 0) {
-        attention.push({ issue, reasons, columnName });
+        attention.push({ issue, reasons, columnName, comments });
       }
       if (isIssueSnoozed(f, now) && f?.snoozeUntil) {
         snoozed.push({ issue, snoozeUntil: f.snoozeUntil });
@@ -105,5 +106,5 @@ export function useTodayItems() {
     return { attentionItems: attention, snoozedItems: snoozed };
   }, [allIssues, fields, contexts, colNames, snapshot.currentUser, snapshot.recentComments, now]);
 
-  return { attentionItems, snoozedItems, hasIssues: allIssues.length > 0 };
+  return { attentionItems, snoozedItems, allIssues, workspaceReady: !filtered || snapshot === unfiltered, hasIssues: allIssues.length > 0 };
 }

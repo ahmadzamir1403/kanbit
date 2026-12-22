@@ -956,3 +956,7 @@ export async function changeLinkedPr(issueId: string, pr: LinkedPr, action: PrAc
     });
   return issue.linkedPrs;
 }
+
+export async function setMinimizeToTopEnabled(enabled: boolean) {
+  if (isTauriRuntime()) await invoke('set_minimize_to_top_enabled', { enabled });
+}

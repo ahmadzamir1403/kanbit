@@ -34,6 +34,10 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
+            #[cfg(windows)]
+            if let Some(window) = app.get_webview_window("main") {
+                commands::top_dock::install(window.hwnd()?.0, app.handle().clone());
+            }
             let data_dir = app
                 .path()
                 .app_data_dir()
@@ -56,6 +60,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::top_dock::update_dock_summary,
+            commands::top_dock::set_minimize_to_top_enabled,
             commands::auth::auth_status,
             commands::auth::auth_start_device_flow,
             commands::auth::auth_import_gh_cli,

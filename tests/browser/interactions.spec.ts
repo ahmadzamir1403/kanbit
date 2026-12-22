@@ -9,6 +9,11 @@ test('linked PR actions require confirmation and the card toggles the inspector'
   await actions.click();
   await page.keyboard.press('Escape');
   await expect(actions).toHaveAttribute('aria-expanded', 'false');
+  await actions.click();
+  await page.getByRole('button', { name: 'Close PR', exact: true }).click();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(actions).toHaveText('Open');
+  await page.keyboard.press('Escape');
   for (const [choice, result] of [['Close PR', 'Closed'], ['Reopen PR', 'Open'], ['Squash and merge', 'Merged']]) {
     await actions.click();
     await page.getByRole('button', { name: choice, exact: true }).click();
@@ -40,6 +45,13 @@ test('idle preview wakes on input and preserves the saved timeout', async ({ pag
   await workflow.getByRole('button', {name: 'Preview'}).click();
   const screen = page.getByRole('dialog', {name: 'Idle animation'});
   await expect(screen).toContainText('KANBIT');
+  await page.mouse.move(20, 20, { steps: 8 });
+  await expect(screen).toBeVisible();
+  await page.mouse.click(20, 20);
+  await expect(screen).toBeHidden();
+  await expect(workflow).toBeVisible();
+  await workflow.getByRole('button', {name: 'Preview'}).click();
+  await expect(screen).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(screen).toBeHidden();
   await expect(workflow).toBeVisible();
@@ -93,4 +105,35 @@ test('automatic idle animation repeats every ten seconds and wakes on click', as
   await page.mouse.down();
   await page.mouse.up();
   await expect(screen).toBeHidden();
+});
+
+test('sync core tracks progress and honors reduced motion', async ({ page }) => {
+  await page.goto('/');
+  const core = page.locator('.sync-core');
+  await expect(core).toHaveAttribute('data-state', 'idle');
+  await page.getByLabel('Sync now with GitHub').click();
+  await expect(core).toHaveAttribute('data-state', 'syncing');
+  await expect(core.locator('.orbit')).toHaveCSS('animation-name', 'hud-orbit');
+  await expect(core.locator('.burst')).toHaveCSS('animation-name', 'hud-lock-burst');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.getByLabel('Sync now with GitHub').click();
+  await expect(core).toHaveAttribute('data-state', 'syncing');
+  await expect(core.locator('.orbit')).toHaveCSS('animation-name', 'none');
+  await expect(core).toHaveAttribute('data-state', 'idle');
+});
+
+test('top edge preference survives other workflow updates', async ({ page }) => {
+  await page.goto('/');
+  await page.getByLabel('Open workspace settings').click();
+  const toggle = page.getByLabel('Minimize to top edge');
+  if (!await page.evaluate(() => /Windows/i.test(navigator.userAgent))) {
+    await expect(toggle).toHaveCount(0);
+    return;
+  }
+  await expect(toggle).toBeChecked();
+  await toggle.uncheck();
+  await page.getByLabel('Idle animation', { exact: true }).selectOption('3');
+  await page.reload();
+  await page.getByLabel('Open workspace settings').click();
+  await expect(toggle).not.toBeChecked();
 });

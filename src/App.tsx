@@ -1,5 +1,6 @@
 import { IdleScreensaver } from './components/IdleScreensaver';
 import { SidebarPeek } from './components/SidebarPeek';
+import { useDockSummary } from './lib/useDockSummary';
 import { useTodayItems } from './lib/useTodayItems';
 import { TodayView, WorkflowRuntime } from './components/Workflow';
 import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
@@ -14,7 +15,7 @@ import { TopBar } from './components/TopBar';
 import { UpdateNotice } from './components/UpdateNotice';
 import { WorkspaceDndProvider } from './components/WorkspaceDnd';
 import { resolveBackgroundUrl } from './lib/appearance';
-import { isTauriRuntime, openExternalUrl } from './lib/tauri';
+import { isTauriRuntime, openExternalUrl, setMinimizeToTopEnabled } from './lib/tauri';
 import { useBoardStore } from './store/boardStore';
 
 const ShowcaseView = lazy(() =>
@@ -22,7 +23,13 @@ const ShowcaseView = lazy(() =>
 );
 
 export function App() {
+  const minimizeToTopEdge = useBoardStore(s => s.minimizeToTopEdge);
+  useEffect(() => {
+    void setMinimizeToTopEnabled(minimizeToTopEdge).catch(console.error);
+  }, [minimizeToTopEdge]);
+
   const today = useTodayItems();
+  useDockSummary(today, minimizeToTopEdge);
   const activeView = useBoardStore((s) => s.activeView);
   const appearance = useBoardStore((s) => s.appearance);
   const customBackgroundUrl = useBoardStore((s) => s.customBackgroundUrl);

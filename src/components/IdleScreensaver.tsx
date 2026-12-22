@@ -5,7 +5,7 @@ import { useWorkspaceDnd } from './WorkspaceDnd';
 
 import { CatChase, LOOP_MS } from './CatChase';
 
-function Animation() {
+function Animation({ preview }: { preview: boolean }) {
   const [phase, setPhase] = useState(0);
   const [now, setNow] = useState(() => new Date());
   const count = useBoardStore(
@@ -43,6 +43,7 @@ function Animation() {
     >
       <div className="tracking-[0.5em] text-[var(--text-primary)]">KANBIT</div>
       <CatChase t={phase} />
+      {preview && <div className="absolute bottom-6 text-xs">Click or press a key to exit</div>}
       <div className="text-sm tabular-nums">
         {now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} /{' '}
         {count} open
@@ -77,7 +78,7 @@ export function IdleScreensaver() {
       setIdle(false);
       useBoardStore.setState({ previewIdle: false });
     }
-    const events = [
+    const events = preview ? ['keydown', 'click'] : [
       'keydown',
       'pointermove',
       'pointerdown',
@@ -91,6 +92,6 @@ export function IdleScreensaver() {
       window.clearTimeout(timer);
       events.forEach((type) => window.removeEventListener(type, wake, true));
     };
-  }, [minutes, dragging, active]);
-  return active ? <Animation /> : null;
+  }, [minutes, dragging, active, preview]);
+  return active ? <Animation preview={preview} /> : null;
 }

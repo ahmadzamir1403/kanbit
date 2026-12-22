@@ -1,4 +1,4 @@
-import { PullRequestActions } from './PullRequestActions';
+import { PrReadinessBadge, PullRequestActions } from './PullRequestActions';
 import { UserAvatar } from './UserAvatar';
 import { PrivateIssueFields } from './Workflow';
 import { useWorkflow } from '../lib/workflow';
@@ -1151,28 +1151,25 @@ export function IssueInspector() {
             <h3 className="mb-2 text-[14px] font-semibold text-[var(--text-primary)]">
               Linked pull requests
             </h3>
-            <ul className="divide-y divide-[var(--border-subtle)]">
+            <ul className="space-y-2">
               {issue.linkedPrs.map((pr) => {
                 const visual = getPrVisual(pr.state);
                 const PrIcon = visual.icon;
                 return (
-                  <li key={[pr.htmlUrl, pr.headSha, pr.state].join()} className="flex items-start justify-between gap-2 py-2 text-[13px]">
-                    <a
-                      href={pr.htmlUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="flex items-start justify-between gap-2 text-[13px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] ui-transition-colors"
-                    >
-                      <span className="flex min-w-0 items-start gap-2">
+                  <li key={[pr.htmlUrl, pr.headSha, pr.state].join()}
+                    className="flex items-center gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5 text-[13px] hover:border-[var(--border-default)] ui-transition-colors">
+                    <div className="min-w-0 flex-1">
+                      <a href={pr.htmlUrl} target="_blank" rel="noreferrer"
+                        className="group/pr flex items-start gap-2 font-medium leading-snug text-[var(--text-primary)] hover:text-[var(--accent-hover)] ui-transition-colors">
                         <PrIcon className={`mt-0.5 h-4 w-4 shrink-0 ${visual.colorClass}`} />
-                        <span className="font-mono shrink-0 text-[var(--text-muted)]">
-                          #{pr.number}
-                        </span>
-                        <span className="min-w-0 break-words text-[var(--text-primary)]">
+                        <span className="min-w-0 [overflow-wrap:anywhere]">
+                          <span className="mr-1.5 font-mono text-[var(--text-muted)]">#{pr.number}</span>
                           {pr.title}
+                          <ExternalLink aria-hidden="true" size={12} className="ml-1 inline opacity-0 group-hover/pr:opacity-100 group-focus-visible/pr:opacity-100" />
                         </span>
-                      </span>
-                    </a>
+                      </a>
+                      <PrReadinessBadge pr={pr} />
+                    </div>
                     <PullRequestActions issueId={issue.id} pr={pr} label={visual.label} color={visual.colorClass} />
                   </li>
                 );

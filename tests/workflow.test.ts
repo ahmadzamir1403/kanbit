@@ -1,3 +1,4 @@
+import { collectActivity } from '../src/lib/dockActivity.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { activeDependencies, buildBrief, todayReasons, useWorkflow } from '../src/lib/workflow.ts';
@@ -85,4 +86,61 @@ test('Today recognizes direct mentions and replies in a discussion I joined', ()
   assert.deepEqual(kinds([mine, reply]), ['reply']);
   assert.deepEqual(kinds([mine, reply], '2026-01-03'), []);
   assert.deepEqual(kinds([{ ...reply, body: '(@ME)' }]), ['mention']);
+});
+
+const activityItem = (id: string, assigned = false, body = '', texts: string[] = []) => {
+  const candidate = {
+    ...issue, id, number: 12, state: 'OPEN' as const, title: 'Sample',
+    authorLogin: 'other', assignees: assigned ? [{ login: 'Me' }] : [],
+    isHidden: false, body, isPinned: true, hasNewComments: true, newCommentsCount: 1,
+  };
+  const comments = texts.map((body, i) => ({
+    id: String(i), body, authorLogin: 'other', createdAt: new Date(1000 * (i+1)).toISOString(), updatedAt: '',
+  }));
+  const reasons = todayReasons(candidate, {
+    dependencies: { blocks: [], blockedBy: [] }, linkedPrs: [], subIssues: [], comments,
+  }, undefined, '', 'me');
+  return { issue: candidate, comments, reasons, columnName: '' };
+};
+
+test('island filters unrelated pins, counts personal unread and starts silently', () => {
+  const items = [activityItem('pin'), activityItem('other', false, '@me-too'),
+    activityItem('assignment', true), activityItem('mention', false, '@ME')];
+  const first = collectActivity(items, 'me', null, null, 10);
+  assert.equal(first.summary.newCount, 0);
+  assert.equal(first.summary.unread, 2);
+  assert.equal(first.summary.assigned, 1);
+  assert.deepEqual(first.summary.rows.map(r => r.id), ['assignment', 'mention']);
+});
+
+test('one alert per batch, saved across restarts and cleared separately', () => {
+  const baseline = collectActivity([], 'me', null, null, 10);
+  const items = [activityItem('a', true), activityItem('b', false, '@me'),
+    activityItem('c', true), activityItem('d', true)];
+  const batch = collectActivity(items, 'me', baseline.history, null, 20);
+  assert.equal(batch.summary.sequence, 1);
+  assert.equal(batch.summary.newCount, 4);
+  assert.equal(batch.summary.rows.length, 3);
+  const again = collectActivity(items, 'me', JSON.parse(JSON.stringify(batch.history)), 'a', 30);
+  assert.equal(again.summary.sequence, 1);
+  assert.equal(again.summary.newCount, 3);
+  assert.ok(again.summary.rows.every(r => r.isNew && r.id !== 'a'));
+});
+
+test('an older issue alerts for a new assignment, mention, and later replies', () => {
+  let state = collectActivity([activityItem('a', false, '@me')], 'me', null, null, 1);
+  const assigned = activityItem('a', true, '@me');
+  state = collectActivity([assigned], 'me', state.history, null, 2);
+  assert.equal(state.summary.rows[0].reason, 'Assigned to you');
+  assert.equal(state.summary.newCount, 1);
+  const mentioned = activityItem('a', true, '@me', ['@me question']);
+  state = collectActivity([mentioned], 'me', state.history, null, 3);
+  assert.equal(state.summary.rows[0].reason, 'Mentioned you');
+  state = collectActivity([mentioned], 'me', state.history, 'a', 4);
+  assert.equal(state.summary.newCount, 0);
+  const reply = activityItem('a', true, '@me', ['@me question', 'Following up']);
+  state = collectActivity([reply], 'me', state.history, null, 5);
+  assert.equal(state.summary.rows[0].reason, 'Replied to you');
+  assert.equal(state.summary.sequence, 3);
+  assert.equal(collectActivity([reply], 'me', state.history, null, 6).summary.sequence, 3);
 });
