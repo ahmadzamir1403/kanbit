@@ -1,3 +1,4 @@
+import { SyncCoreIcon } from './SyncCoreIcon';
 import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -192,7 +193,7 @@ export function TopBar({ isSidebarOpen, toggleSidebar }: { isSidebarOpen: boolea
           <button
             type="button"
             onClick={() => void triggerSync()}
-            disabled={isSyncing}
+            disabled={isSyncing} data-sync={isSyncing ? "active" : undefined}
             aria-label={isSyncing ? 'Syncing with GitHub' : 'Sync now with GitHub'}
             title={
               hasSyncError && syncStatus.message
@@ -201,20 +202,9 @@ export function TopBar({ isSidebarOpen, toggleSidebar }: { isSidebarOpen: boolea
                   ? `Syncing repositories (${repoSyncProgress.completed}/${repoSyncProgress.total})`
                   : `Sync now (${formatRelativeSync(syncStatus.lastSyncedAt)})`
             }
-            className="inline-flex h-8 items-center gap-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[13px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-75 ui-transition-colors md:px-2.5"
+            className="sync-hud-pill inline-flex h-8 items-center gap-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[13px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-75 ui-transition-colors md:px-2.5"
           >
-            <RefreshCw
-              className={[
-                'h-3.5 w-3.5 shrink-0',
-                isSyncing
-                  ? 'animate-spin text-[var(--accent-hover)]'
-                  : hasSyncError
-                    ? 'text-[var(--status-closed)]'
-                    : hasRepoFailures
-                      ? 'text-[var(--status-warning)]'
-                      : 'text-[var(--status-open)]',
-              ].join(' ')}
-            />
+            <SyncCoreIcon state={isSyncing ? 'syncing' : hasSyncError ? 'error' : hasRepoFailures ? 'warning' : 'idle'} />
             <span className="hidden whitespace-nowrap tabular-nums md:inline">
               {isSyncing
                 ? repoSyncProgress.total > 0

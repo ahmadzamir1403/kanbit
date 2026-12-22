@@ -112,11 +112,13 @@ const PREFERENCES_STORAGE_KEY = 'gh-board:preferences:v1';
 
 interface WorkspacePreferences {
   idleMinutes: number;
+  minimizeToTopEdge: boolean;
   dragOutsideToPasteLink: boolean;
 }
 
 const DEFAULT_PREFERENCES: WorkspacePreferences = {
   idleMinutes: 5,
+  minimizeToTopEdge: true,
   dragOutsideToPasteLink: true,
 };
 
@@ -128,6 +130,7 @@ function loadPreferences(): WorkspacePreferences {
     const parsed = JSON.parse(raw) as Partial<WorkspacePreferences>;
     return {
       idleMinutes: [0, 1, 3, 5, 10, 15].includes(parsed.idleMinutes ?? -1) ? parsed.idleMinutes! : 5,
+      minimizeToTopEdge: parsed.minimizeToTopEdge !== false,
       dragOutsideToPasteLink:
         typeof parsed.dragOutsideToPasteLink === 'boolean'
           ? parsed.dragOutsideToPasteLink
@@ -138,7 +141,8 @@ function loadPreferences(): WorkspacePreferences {
   }
 }
 
-function savePreferences(prefs: WorkspacePreferences): void {
+function savePreferences(change: Partial<WorkspacePreferences>): void {
+  const prefs = { ...loadPreferences(), ...change };
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(PREFERENCES_STORAGE_KEY, JSON.stringify(prefs));
@@ -350,6 +354,7 @@ export interface BoardStoreState {
   deviceCodePrompt: DeviceCodePrompt | null;
   appearance: AppearanceSettings;
   customBackgroundUrl: string | null;
+  minimizeToTopEdge: boolean;
   dragOutsideToPasteLink: boolean;
 
   init: () => Promise<void>;
@@ -359,6 +364,7 @@ export interface BoardStoreState {
   updateAppearance: (patch: Partial<AppearanceSettings>) => void;
   importCustomBackground: (file: File) => Promise<void>;
   removeCustomBackground: () => Promise<void>;
+  setMinimizeToTopEdge: (enabled: boolean) => void;
   setDragOutsideToPasteLink: (enabled: boolean) => void;
   setFilter: (patch: Partial<BoardFilter>) => Promise<void>;
   toggleLabelFilter: (label: string) => Promise<void>;
@@ -464,8 +470,13 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
   previewIdle: false,
   idleMinutes: initialPreferences.idleMinutes,
   setIdleMinutes: (idleMinutes) => {
-    savePreferences({ idleMinutes, dragOutsideToPasteLink: get().dragOutsideToPasteLink });
+    savePreferences({ idleMinutes });
     set({ idleMinutes });
+  },
+  minimizeToTopEdge: initialPreferences.minimizeToTopEdge,
+  setMinimizeToTopEdge: (minimizeToTopEdge) => {
+    savePreferences({ minimizeToTopEdge });
+    set({ minimizeToTopEdge });
   },
   dragOutsideToPasteLink: initialPreferences.dragOutsideToPasteLink,
 
@@ -792,7 +803,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
   },
 
   setDragOutsideToPasteLink: (enabled) => {
-    savePreferences({ idleMinutes: get().idleMinutes, dragOutsideToPasteLink: enabled });
+    savePreferences({ dragOutsideToPasteLink: enabled });
     set({ dragOutsideToPasteLink: enabled });
   },
 
