@@ -1,4 +1,4 @@
-﻿import { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useBoardStore } from '../store/boardStore';
 import { useWorkspaceDnd } from './WorkspaceDnd';
@@ -12,7 +12,7 @@ function Animation({ preview }: { preview: boolean }) {
     (s) => s.snapshot.issues.filter((i) => i.state === 'OPEN').length,
   );
   useEffect(() => {
-    const clock = window.setInterval(() => setNow(new Date()), 10000);
+    const clock = window.setInterval(() => { if (!document.hidden) setNow(new Date()); }, 10000);
     const reduced = matchMedia('(prefers-reduced-motion: reduce)');
     let frame: number;
     let start = performance.now();
@@ -24,12 +24,14 @@ function Animation({ preview }: { preview: boolean }) {
       cancelAnimationFrame(frame);
       start = performance.now();
       setPhase(0);
-      if (!reduced.matches) frame = requestAnimationFrame(animate);
+      if (!document.hidden && !reduced.matches) frame = requestAnimationFrame(animate);
     }
     restart();
+    document.addEventListener("visibilitychange", restart);
     reduced.addEventListener('change', restart);
     return () => {
       cancelAnimationFrame(frame);
+      document.removeEventListener("visibilitychange", restart);
       reduced.removeEventListener('change', restart);
       window.clearInterval(clock);
     };

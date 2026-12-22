@@ -1788,11 +1788,13 @@ dependencies = [
 
 [[package]]
 name = "kanbit"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "chrono",
  "keyring",
+ "percent-encoding",
  "reqwest 0.12.28",
  "rusqlite",
  "serde",
@@ -1826,6 +1828,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eebcc3aff044e5944a8fbaf69eb277d11986064cba30c468730e8b9909fb551c"
 dependencies = [
  "byteorder",
+ "linux-keyutils",
  "log",
  "security-framework 2.11.1",
  "security-framework 3.7.0",
@@ -1909,6 +1912,16 @@ name = "link-section"
 version = "0.19.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4d9aae57673c1a235149777a74d152f3210ebd3e3b13346d2cdb6809e566bd3c"
+
+[[package]]
+name = "linux-keyutils"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c4d249d0a1e4ca042bc7e1689de82ce7b9756cbea5e75a079e5b3093932816d7"
+dependencies = [
+ "bitflags",
+ "libc",
+]
 
 [[package]]
 name = "linux-raw-sys"

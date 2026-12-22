@@ -38,6 +38,7 @@ jobs:
 
       - name: Install frontend dependencies
         run: npm ci
+      - run: npm test
 
       - name: Run Rust unit & property tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
@@ -87,6 +88,7 @@ jobs:
 
       - name: Install frontend dependencies
         run: npm ci
+      - run: npm test
 
       - name: Run Rust unit & property tests
         run: cargo test --manifest-path src-tauri/Cargo.toml

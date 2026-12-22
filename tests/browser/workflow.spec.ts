@@ -171,3 +171,41 @@ test('hover slides the timestamp left to reveal actions on the right in both vie
     await expect(actions).toHaveCSS('opacity', '1');
   }
 });
+
+test('Today opens drawers and confirms closure without leaving the view', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: /^Today/ }).click();
+  await page.getByRole('button', { name: 'Recently closed', exact: true }).click();
+  await page.getByLabel('Close recently closed drawer').click();
+  await page.getByRole('button', { name: /^Hidden/ }).click();
+  await page.getByLabel('Close hidden issues drawer').click();
+  const items = page.getByRole('list', { name: 'Today attention items' }).getByRole('listitem');
+  await items.first().getByRole('button').first().click();
+  const close = page.locator('.issue-inspector').getByRole('radio', { name: 'Closed', exact: true });
+  await close.click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await close.click();
+  await dialog.getByRole('button', { name: 'Confirm close' }).click();
+  await expect(page.locator('.issue-inspector')).toBeHidden();
+  await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
+});
+
+test('a hidden issue can be closed from its inspector', async ({ page }) => {
+  await page.goto('/');
+  const card = page.locator('[data-issue-id="iss-409"]');
+  await card.hover();
+  await card.getByRole('button', { name: /Hide #409 locally/ }).click();
+  await expect(card).toBeHidden();
+  await page.getByRole('button', { name: /^Hidden/ }).click();
+  const drawer = page.getByLabel('Hidden issues', { exact: true });
+  const row = drawer.getByRole('listitem').filter({ hasText: '#409' });
+  await row.getByRole('button').first().click();
+  await page.locator('.issue-inspector').getByRole('radio', { name: 'Closed' }).click();
+  await page.getByRole('button', { name: 'Confirm close' }).click();
+  await expect(page.locator('.issue-inspector')).toBeHidden();
+  await page.getByRole('button', { name: /^Hidden/ }).click();
+  await expect(drawer.getByText('No hidden issues')).toBeVisible();
+});

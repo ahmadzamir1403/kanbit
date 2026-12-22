@@ -194,8 +194,8 @@ export function resolveBackgroundUrl(
   preset: BackgroundPreset,
   customUrl: string | null,
 ): string | null {
-  if (preset === 'cyberpunk') return '/backgrounds/cyberpunk.png';
-  if (preset === 'nature') return '/backgrounds/nature.png';
+  if (preset === 'cyberpunk') return '/backgrounds/cyberpunk.webp';
+  if (preset === 'nature') return '/backgrounds/nature.webp';
   if (preset === 'custom') return customUrl;
   return null;
 }

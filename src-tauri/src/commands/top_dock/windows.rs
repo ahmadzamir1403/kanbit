@@ -38,7 +38,9 @@ fn animate(hwnd: HWND) -> Arc<Frames> {
                 let Some(frames) = weak.upgrade() else { break };
                 if !frames.queued.swap(true, Ordering::Relaxed) {
                     unsafe {
-                        PostMessageW(target as HWND, FRAME, 0, 0);
+                        if PostMessageW(target as HWND, FRAME, 0, 0) == 0 {
+                            frames.queued.store(false, Ordering::Relaxed);
+                        }
                     }
                 }
             }
@@ -58,6 +60,7 @@ enum Phase {
 }
 
 struct Dock {
+    hwnd: HWND,
     phase: Phase,
     since: Instant,
     rect: RECT,
@@ -71,9 +74,11 @@ struct Dock {
 
 static APP: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
 
-pub fn install(hwnd: HWND, app: tauri::AppHandle) {
+pub fn install(window: &tauri::WebviewWindow, app: tauri::AppHandle) -> tauri::Result<()> {
+    let hwnd = window.hwnd()?.0;
     let _ = APP.set(app);
     install_handler(hwnd);
+    Ok(())
 }
 
 fn install_handler(hwnd: HWND) {
@@ -102,6 +107,16 @@ unsafe fn fullscreen(screen: RECT) -> bool {
     }
     let fg = GetForegroundWindow();
     if fg.is_null() || fg == GetDesktopWindow() || fg == GetShellWindow() {
+        return false;
+    }
+    let mut class = [0u16; 64];
+    let len = GetClassNameW(fg, class.as_mut_ptr(), 64);
+    if IsZoomed(fg) != 0
+        || matches!(
+            String::from_utf16_lossy(&class[..len as usize]).as_str(),
+            "WorkerW" | "Progman"
+        )
+    {
         return false;
     }
     let mut rect = RECT::default();
@@ -150,6 +165,14 @@ unsafe fn transitions(hwnd: HWND, disabled: i32) {
     );
 }
 
+impl Drop for Dock {
+    fn drop(&mut self) {
+        unsafe {
+            KillTimer(self.hwnd, TIMER);
+            transitions(self.hwnd, 0);
+        }
+    }
+}
 impl Dock {
     unsafe fn start(hwnd: HWND) -> Option<Self> {
         let mut rect = RECT::default();
@@ -171,6 +194,7 @@ impl Dock {
         };
         transitions(hwnd, 1);
         Some(Self {
+            hwnd,
             rect,
             placement,
             monitor,
@@ -184,8 +208,10 @@ impl Dock {
     }
 
     unsafe fn restore(&mut self, hwnd: HWND) {
-        let target = self.peek.bounds(hwnd, self.monitor.rcMonitor);
-        self.morph = Morph::new(hwnd, self.rect, target, 1.);
+        let target = self
+            .peek
+            .bounds(hwnd, monitor(&self.rect).unwrap_or(self.monitor).rcMonitor);
+
         self.peek.hide();
         if IsIconic(hwnd) != 0 {
             ShowWindow(hwnd, SW_RESTORE);
@@ -199,6 +225,7 @@ impl Dock {
                 if self.placement.showCmd == SW_SHOWMAXIMIZED as u32 {
                     ShowWindow(hwnd, SW_MAXIMIZE);
                     GetWindowRect(hwnd, &mut self.rect);
+                    GetWindowPlacement(hwnd, &mut self.placement);
                 } else {
                     self.rect = fit(self.rect, new);
                     let r = self.rect;
@@ -216,11 +243,16 @@ impl Dock {
                 self.monitor = current;
             }
         }
+        self.morph = Morph::new(hwnd, self.rect, target, 1.);
         self.phase = Phase::Down;
         self.frames = Some(animate(hwnd));
         SetForegroundWindow(hwnd);
         self.since = Instant::now();
-        SetTimer(hwnd, TIMER, 50, None);
+        if SetTimer(hwnd, TIMER, 50, None) == 0 {
+            self.morph = None;
+            self.frames = None;
+            SetWindowPlacement(hwnd, &self.placement);
+        }
     }
 
     unsafe fn tick(&mut self, hwnd: HWND) -> bool {
@@ -228,8 +260,14 @@ impl Dock {
         if self.phase == Phase::Parked {
             if IsIconic(hwnd) == 0 {
                 self.restore(hwnd);
+                return self.morph.is_some();
             } else {
-                let moving = self.peek.update(hwnd, self.monitor.rcMonitor, elapsed);
+                let screen = monitor(&self.rect).unwrap_or(self.monitor).rcMonitor;
+                let moving = self.peek.update(hwnd, screen, elapsed);
+                // A slower timer is enough for a stationary minimized window.
+                if self.frames.is_some() != moving {
+                    SetTimer(hwnd, TIMER, if moving { 50 } else { 120 }, None);
+                }
                 if moving {
                     self.frames.get_or_insert_with(|| animate(hwnd));
                 } else {
@@ -267,51 +305,58 @@ unsafe extern "system" fn procedure(
     _: usize,
     _: usize,
 ) -> LRESULT {
-    let minimize = msg == WM_SYSCOMMAND && w & 0xfff0 == SC_MINIMIZE as usize;
-    let restore = msg == RESTORE || (msg == WM_SYSCOMMAND && w & 0xfff0 == SC_RESTORE as usize);
-    let timer = (msg == WM_TIMER && w == TIMER) || msg == FRAME;
-    if msg == WM_NCDESTROY {
-        KillTimer(hwnd, TIMER);
-        DOCK.take();
-        RemoveWindowSubclass(hwnd, Some(procedure), TIMER);
-    } else if minimize || restore || timer {
-        if let Some(mut dock) = DOCK.take() {
-            let mut keep = true;
-            if timer {
-                if msg == FRAME {
-                    dock.last_frame = Instant::now();
+    std::panic::catch_unwind(|| {
+        let minimize = msg == WM_SYSCOMMAND && w & 0xfff0 == SC_MINIMIZE as usize;
+        let restore = msg == RESTORE || (msg == WM_SYSCOMMAND && w & 0xfff0 == SC_RESTORE as usize);
+        let timer = (msg == WM_TIMER && w == TIMER) || msg == FRAME;
+        if msg == WM_NCDESTROY {
+            KillTimer(hwnd, TIMER);
+            DOCK.take();
+            RemoveWindowSubclass(hwnd, Some(procedure), TIMER);
+        } else if minimize || restore || timer {
+            if let Some(mut dock) = DOCK.take() {
+                let mut keep = true;
+                if timer {
+                    if msg == FRAME {
+                        dock.last_frame = Instant::now();
+                    }
                     if let Some(frames) = &dock.frames {
                         frames.queued.store(false, Ordering::Relaxed);
                     }
-                }
-                // Use the timer only for idle polling or a stalled compositor.
-                if msg == FRAME
-                    || dock.frames.is_none()
-                    || dock.last_frame.elapsed().as_millis() >= 48
-                {
-                    keep = dock.tick(hwnd);
-                }
-            } else if restore && dock.phase == Phase::Parked {
-                if msg == RESTORE {
-                    if let (Some(app), Some(id)) = (APP.get(), dock.peek.issue_at(l)) {
-                        use tauri::Emitter;
-                        let _ = app.emit("dock:open", id);
+                    // Use the timer only for idle polling or a stalled compositor.
+                    if msg == FRAME
+                        || dock.frames.is_none()
+                        || dock.last_frame.elapsed().as_millis() >= 48
+                    {
+                        keep = dock.tick(hwnd);
                     }
+                } else if restore && dock.phase != Phase::Down {
+                    if msg == RESTORE {
+                        if let (Some(app), Some(id)) = (APP.get(), dock.peek.issue_at(l)) {
+                            use tauri::Emitter;
+                            let _ = app.emit("dock:open", id);
+                        }
+                    }
+                    dock.restore(hwnd);
+                    keep = dock.morph.is_some();
+                } else if minimize && dock.phase == Phase::Down {
+                    keep = false;
+                    ShowWindow(hwnd, SW_MINIMIZE);
                 }
-                dock.restore(hwnd);
-            }
-            if keep && IsWindow(hwnd) != 0 {
-                DOCK.set(Some(dock));
-            }
-            return 0;
-        } else if minimize && ENABLED.load(Ordering::Relaxed) && IsIconic(hwnd) == 0 {
-            if let Some(dock) = Dock::start(hwnd) {
-                DOCK.set(Some(dock));
+                if keep && IsWindow(hwnd) != 0 {
+                    DOCK.set(Some(dock));
+                }
                 return 0;
+            } else if minimize && ENABLED.load(Ordering::Relaxed) && IsIconic(hwnd) == 0 {
+                if let Some(dock) = Dock::start(hwnd) {
+                    DOCK.set(Some(dock));
+                    return 0;
+                }
             }
         }
-    }
-    DefSubclassProc(hwnd, msg, w, l)
+        DefSubclassProc(hwnd, msg, w, l)
+    })
+    .unwrap_or_else(|_| DefSubclassProc(hwnd, msg, w, l))
 }
 
 #[cfg(test)]

@@ -159,7 +159,7 @@ export function ClosedIssuesDrawer() {
 
                       <button
                         type="button"
-                        onClick={() => void selectIssue(issue.id)}
+                        onClick={() => { closeClosedDrawer(); void selectIssue(issue.id); }}
                         className="mt-1 block w-full text-left text-[14px] font-medium leading-snug text-[var(--text-primary)] hover:text-[var(--accent-hover)] ui-transition-colors"
                       >
                         {issue.title}

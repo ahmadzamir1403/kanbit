@@ -80,7 +80,7 @@ interface WorkflowState {
   setTransferBusy: (busy: boolean) => void;
   openContextMenu: (menu: CardContextMenuState | null) => void;
   setShowDependenciesView: (open: boolean) => void;
-  refreshContext: (id: string) => Promise<IssueContext>;
+  refreshContext: (id: string, detail?: import("./types").IssueDetail) => Promise<IssueContext>;
 }
 
 export const useWorkflow = create<WorkflowState>()(
@@ -174,9 +174,14 @@ export const useWorkflow = create<WorkflowState>()(
       openContextMenu: (contextMenu) => set({ contextMenu }),
       setShowDependenciesView: (showDependenciesView) => set({ showDependenciesView }),
 
-      refreshContext: async (id) => {
+      refreshContext: async (id, detail) => {
         let context: IssueContext;
-        if (isTauriRuntime()) {
+        if (detail) {
+          const dependencies = isTauriRuntime()
+            ? (await invoke<Pick<IssueContext, 'dependencies'>>('get_issue_context', { issueId: id, dependenciesOnly: true })).dependencies
+            : detail.issue.dependencies ?? { blocks: [], blockedBy: [] };
+          context = { dependencies, comments: detail.comments, linkedPrs: detail.issue.linkedPrs, subIssues: detail.issue.subIssues };
+        } else if (isTauriRuntime()) {
           context = await invoke<IssueContext>('get_issue_context', { issueId: id });
         } else {
           const detail = await getIssueDetail(id);
@@ -193,9 +198,10 @@ export const useWorkflow = create<WorkflowState>()(
     }),
     {
       name: 'kanbit:private-workflow:v1',
+      version: 2,
+      migrate: old => ({ privateFields: (old as { privateFields?: Record<string, PrivateFollowUp> })?.privateFields ?? {} }),
       partialize: (s) => ({
         privateFields: s.privateFields,
-        contexts: s.contexts,
       }),
     },
   ),
@@ -208,6 +214,16 @@ export function getIssueDependencies(
   return issue.dependencies ?? context?.dependencies ?? { blocks: [], blockedBy: [] };
 }
 
+const indexes = new WeakMap<Issue[], Map<string, Issue>>();
+function byId(issues: Issue[]) {
+  let index = indexes.get(issues);
+  if (!index) {
+    index = new Map(issues.map(issue => [issue.id, issue]));
+    indexes.set(issues, index);
+  }
+  return index;
+}
+
 export function activeDependencies(
   issue: Issue,
   context: IssueContext | undefined,
@@ -216,9 +232,9 @@ export function activeDependencies(
 ) {
   const deps = getIssueDependencies(issue, context);
   const isOpen = (ref: Dependency) => {
-    const openMatch = openIssues.find((i) => i.id === ref.id);
+    const openMatch = byId(openIssues).get(ref.id);
     if (openMatch) return openMatch.state === 'OPEN';
-    const closedMatch = closedIssues.find((i) => i.id === ref.id);
+    const closedMatch = byId(closedIssues).get(ref.id);
     if (closedMatch) return closedMatch.state === 'OPEN';
     return ref.state === 'OPEN';
   };

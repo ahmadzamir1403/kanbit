@@ -260,10 +260,8 @@ pub fn mark_missing_open_issues_closed(
     let mut closed_count = 0usize;
     for id in existing_ids {
         if !open_set.contains(id.as_str()) && !pending_mutations.contains(&id) {
-            closed_count += conn.execute(
-                "UPDATE issues SET state = 'CLOSED' WHERE id = ?1",
-                [&id],
-            )?;
+            closed_count +=
+                conn.execute("UPDATE issues SET state = 'CLOSED' WHERE id = ?1", [&id])?;
         }
     }
     Ok(closed_count)
@@ -741,8 +739,14 @@ pub fn record_cross_owner_transfer(
         "UPDATE issues SET state = 'CLOSED', updated_at = ?1 WHERE id = ?2",
         params![closed_at, old_issue_id],
     )?;
-    tx.execute("DELETE FROM pinned_items WHERE issue_id = ?1", [old_issue_id])?;
-    tx.execute("DELETE FROM hidden_issues WHERE issue_id = ?1", [old_issue_id])?;
+    tx.execute(
+        "DELETE FROM pinned_items WHERE issue_id = ?1",
+        [old_issue_id],
+    )?;
+    tx.execute(
+        "DELETE FROM hidden_issues WHERE issue_id = ?1",
+        [old_issue_id],
+    )?;
 
     upsert_issue(&tx, new_issue)?;
     if let Some((pos, pinned_at)) = was_pinned {
@@ -872,8 +876,25 @@ pub fn replace_local_issue(
         )
         .optional()?;
 
+    let mut merged = remote_issue.clone();
+    if outbox::pending_issue_mutations(conn)?.contains(local_issue_id) {
+        let local = get_issue_by_id(conn, local_issue_id)?;
+        merged.title = local.title;
+        merged.body = local.body;
+        merged.state = local.state;
+        merged.column_id = local.column_id;
+        merged.labels = local.labels;
+        merged.assignees = local.assignees;
+    }
+    upsert_issue(conn, &merged)?;
+    conn.execute(
+        "UPDATE issue_comments SET issue_id=?1 WHERE issue_id=?2",
+        params![remote_issue.id, local_issue_id],
+    )?;
+    conn.execute("UPDATE issues SET comments_count=max(comments_count,(SELECT count(*) FROM issue_comments WHERE issue_id=?1)) WHERE id=?1",[&remote_issue.id])?;
+    conn.execute("UPDATE sync_outbox SET payload_json=json_set(payload_json,'$.issueId',?1,'$.issueNumber',?2)
+        WHERE json_extract(payload_json,'$.issueId')=?3",params![remote_issue.id,remote_issue.number,local_issue_id])?;
     conn.execute("DELETE FROM issues WHERE id = ?1", [local_issue_id])?;
-    upsert_issue(conn, remote_issue)?;
 
     if let Some((pos, pinned_at)) = was_pinned {
         conn.execute(
@@ -1075,39 +1096,45 @@ pub fn get_board_snapshot(
                 r.is_hidden
          FROM issues i
          INNER JOIN repositories r ON r.id = i.repo_id
+         WHERE i.parent_issue_id IS NOT NULL OR (
+             (?1 OR i.state='OPEN') AND (?2 OR r.is_hidden=0)
+             AND NOT EXISTS (SELECT 1 FROM hidden_issues h WHERE h.issue_id=i.id))
          ORDER BY i.updated_at DESC",
     )?;
 
     let mut raw_rows: Vec<(RawIssueRow, bool)> = Vec::new();
-    let mapped = stmt.query_map([], |row| {
-        let raw = RawIssueRow {
-            id: row.get(0)?,
-            repo_id: row.get(1)?,
-            repo_full_name: row.get(2)?,
-            number: row.get(3)?,
-            title: row.get(4)?,
-            body: row.get(5)?,
-            state: row.get(6)?,
-            column_id: row.get(7)?,
-            project_item_id: row.get(8)?,
-            parent_issue_id: row.get(9)?,
-            author_avatar_url: row.get(22)?,
-            author_login: row.get(10)?,
-            assignees_json: row.get(11)?,
-            labels_json: row.get(12)?,
-            linked_prs_json: row.get(13)?,
-            dependencies_json: row.get(14)?,
-            html_url: row.get(15)?,
-            created_at: row.get(16)?,
-            updated_at: row.get(17)?,
-            is_pinned: row.get::<_, i64>(18)? != 0,
-            is_hidden: row.get::<_, i64>(19)? != 0,
-            comments_count: row.get::<_, u32>(20)?,
-            seen_comments_count: row.get::<_, Option<u32>>(21)?,
-        };
-        let repo_hidden = row.get::<_, i64>(23)? != 0;
-        Ok((raw, repo_hidden))
-    })?;
+    let mapped = stmt.query_map(
+        params![filter.include_closed, filter.show_hidden_repos],
+        |row| {
+            let raw = RawIssueRow {
+                id: row.get(0)?,
+                repo_id: row.get(1)?,
+                repo_full_name: row.get(2)?,
+                number: row.get(3)?,
+                title: row.get(4)?,
+                body: row.get(5)?,
+                state: row.get(6)?,
+                column_id: row.get(7)?,
+                project_item_id: row.get(8)?,
+                parent_issue_id: row.get(9)?,
+                author_avatar_url: row.get(22)?,
+                author_login: row.get(10)?,
+                assignees_json: row.get(11)?,
+                labels_json: row.get(12)?,
+                linked_prs_json: row.get(13)?,
+                dependencies_json: row.get(14)?,
+                html_url: row.get(15)?,
+                created_at: row.get(16)?,
+                updated_at: row.get(17)?,
+                is_pinned: row.get::<_, i64>(18)? != 0,
+                is_hidden: row.get::<_, i64>(19)? != 0,
+                comments_count: row.get::<_, u32>(20)?,
+                seen_comments_count: row.get::<_, Option<u32>>(21)?,
+            };
+            let repo_hidden = row.get::<_, i64>(23)? != 0;
+            Ok((raw, repo_hidden))
+        },
+    )?;
 
     for item in mapped {
         raw_rows.push(item?);
@@ -1257,12 +1284,31 @@ pub fn get_board_snapshot(
         issues.push(issue);
     }
 
-    let mut recent_comments: std::collections::HashMap<String, Vec<IssueComment>> = std::collections::HashMap::new();
-    let mut stmt = conn.prepare("SELECT issue_id, id, author_login, author_avatar_url, body, created_at, updated_at FROM (SELECT *, ROW_NUMBER() OVER(PARTITION BY issue_id ORDER BY created_at DESC) AS rn FROM issue_comments) WHERE rn <= 3 ORDER BY created_at")?;
-    let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, IssueComment {
-        id: row.get(1)?, author_login: row.get(2)?, author_avatar_url: row.get(3)?, body: row.get(4)?, created_at: row.get(5)?, updated_at: row.get(6)?,
-    })))?;
-    for row in rows { let (id, comment) = row?; recent_comments.entry(id).or_default().push(comment); }
+    let mut recent_comments: std::collections::HashMap<String, Vec<IssueComment>> =
+        std::collections::HashMap::new();
+    // Seek through idx_comments_issue only for the visible cards.
+    let ids: Vec<_> = issues.iter().map(|issue| &issue.id).collect();
+    let mut stmt=conn.prepare("SELECT c.issue_id,c.id,c.author_login,c.author_avatar_url,c.body,c.created_at,c.updated_at
+        FROM json_each(?1) AS visible CROSS JOIN issue_comments c
+        WHERE c.rowid IN (SELECT rowid FROM issue_comments WHERE issue_id=visible.value ORDER BY created_at DESC LIMIT 3)
+        ORDER BY c.created_at")?;
+    let rows = stmt.query_map([serde_json::to_string(&ids)?], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            IssueComment {
+                id: row.get(1)?,
+                author_login: row.get(2)?,
+                author_avatar_url: row.get(3)?,
+                body: row.get(4)?,
+                created_at: row.get(5)?,
+                updated_at: row.get(6)?,
+            },
+        ))
+    })?;
+    for row in rows {
+        let (id, comment) = row?;
+        recent_comments.entry(id).or_default().push(comment);
+    }
     Ok(BoardSnapshot {
         recent_comments,
         repositories,
@@ -1598,10 +1644,7 @@ pub fn create_issue_local(
     if let Some(ref cid) = column_id {
         if let Ok(col) = get_column_by_id(conn, cid) {
             if let Some(mapped) = col.mapped_label {
-                if !label_names
-                    .iter()
-                    .any(|l| l.eq_ignore_ascii_case(&mapped))
-                {
+                if !label_names.iter().any(|l| l.eq_ignore_ascii_case(&mapped)) {
                     label_names.push(mapped);
                 }
             }
@@ -1790,18 +1833,65 @@ mod tests {
     }
 
     #[test]
+    fn creation_migrates_pending_comments_and_job_identity() {
+        let db = Database::open_in_memory().unwrap();
+        db.transaction(|conn|{
+            let repo=seed_repo(conn);
+            let local=make_remote_issue(RemoteIssue {
+id: "local-issue-a",
+repo_id: &repo.id,
+repo_full_name: &repo.full_name,
+number: -1,
+title: "draft",
+body: "",
+state: IssueState::Open,
+column_id: Some("col-todo"),
+author: None,
+assignees: &[],
+labels: &[],
+});
+            upsert_issue(conn,&local)?;
+            conn.execute("INSERT INTO issue_comments(id,issue_id,author_login,body,created_at,updated_at) VALUES('local-comment-a',?1,'user','pending','now','now')",[&local.id])?;
+            outbox::enqueue(conn,outbox::ACTION_ADD_COMMENT,&serde_json::json!({"issueId":local.id,"issueNumber":-1,"body":"pending","repoFullName":repo.full_name}))?;
+            let remote=Issue{id:"remote".into(),number:15,..local.clone()};
+            replace_local_issue(conn,&local.id,&remote)?;
+            assert_eq!(list_issue_comments(conn,"remote")?.len(),1);
+            let job=outbox::claim_next_pending(conn)?.unwrap();
+            let payload:serde_json::Value=serde_json::from_str(&job.payload_json)?;
+            assert_eq!(payload["issueId"],"remote");
+            assert_eq!(payload["issueNumber"],15);
+            Ok(())
+        }).unwrap();
+    }
+
+    #[test]
     fn sync_cache_preserves_avatars_and_refreshes_changed_issues() {
         let db = Database::open_in_memory().unwrap();
         db.with_conn(|conn| {
             let repo = seed_repo(conn);
-            assert_eq!(repository_etags(conn)?[&repo.id], get_repository_etag(conn, &repo.id)?.unwrap());
-            let mut issue = make_remote_issue(
-                "i1", &repo.id, &repo.full_name, 1, "test", "", IssueState::Open,
-                None, Some("alice"), &[], &[],
+            assert_eq!(
+                repository_etags(conn)?[&repo.id],
+                get_repository_etag(conn, &repo.id)?.unwrap()
             );
+            let mut issue = make_remote_issue(RemoteIssue {
+                id: "i1",
+                repo_id: &repo.id,
+                repo_full_name: &repo.full_name,
+                number: 1,
+                title: "test",
+                body: "",
+                state: IssueState::Open,
+                column_id: None,
+                author: Some("alice"),
+                assignees: &[],
+                labels: &[],
+            });
             issue.author_avatar_url = Some("https://avatars.githubusercontent.com/u/1".into());
             upsert_issues_batch(conn, &[issue.clone()])?;
-            assert_eq!(get_issue_by_id(conn, "i1")?.author_avatar_url, issue.author_avatar_url);
+            assert_eq!(
+                get_issue_by_id(conn, "i1")?.author_avatar_url,
+                issue.author_avatar_url
+            );
             assert_eq!(issues_due_for_enrichment(conn, 1)?, vec!["i1"]);
             conn.execute("UPDATE issues SET enriched_at = datetime('now')", [])?;
             upsert_issues_batch(conn, &[issue.clone()])?;
@@ -1810,7 +1900,8 @@ mod tests {
             upsert_issues_batch(conn, &[issue])?;
             assert_eq!(issues_due_for_enrichment(conn, 1)?, vec!["i1"]);
             Ok(())
-        }).unwrap();
+        })
+        .unwrap();
     }
 
     #[test]
@@ -1841,10 +1932,7 @@ mod tests {
 
             let moved = get_issue_by_id(conn, &issue.id)?;
             assert_eq!(moved.column_id.as_deref(), Some("col-in-progress"));
-            assert!(moved
-                .labels
-                .iter()
-                .any(|l| l.name == "status:in-progress"));
+            assert!(moved.labels.iter().any(|l| l.name == "status:in-progress"));
             assert!(!moved.labels.iter().any(|l| l.name == "status:todo"));
 
             // Pin and unpin without changing column status
@@ -1996,19 +2084,34 @@ mod tests {
         }
     }
 
-    fn make_remote_issue(
-        id: &str,
-        repo_id: &str,
-        repo_full_name: &str,
+    struct RemoteIssue<'a> {
+        id: &'a str,
+        repo_id: &'a str,
+        repo_full_name: &'a str,
         number: i64,
-        title: &str,
-        body: &str,
+        title: &'a str,
+        body: &'a str,
         state: IssueState,
-        column_id: Option<&str>,
-        author: Option<&str>,
-        assignees: &[&str],
-        labels: &[&str],
-    ) -> Issue {
+        column_id: Option<&'a str>,
+        author: Option<&'a str>,
+        assignees: &'a [&'a str],
+        labels: &'a [&'a str],
+    }
+
+    fn make_remote_issue(input: RemoteIssue<'_>) -> Issue {
+        let RemoteIssue {
+            id,
+            repo_id,
+            repo_full_name,
+            number,
+            title,
+            body,
+            state,
+            column_id,
+            author,
+            assignees,
+            labels,
+        } = input;
         Issue {
             id: id.to_string(),
             repo_id: repo_id.to_string(),
@@ -2086,19 +2189,19 @@ mod tests {
                     if !hidden_set.contains(&repo.id) {
                         expected_visible_issues += 1;
                     }
-                    issues.push(make_remote_issue(
-                        &format!("I_{case}_{i}"),
-                        &repo.id,
-                        &repo.full_name,
-                        (i + 1) as i64,
-                        &format!("Issue {i}"),
-                        "",
-                        IssueState::Open,
-                        Some("col-todo"),
-                        Some("alice"),
-                        &[],
-                        &[],
-                    ));
+                    issues.push(make_remote_issue(RemoteIssue {
+                        id: &format!("I_{case}_{i}"),
+                        repo_id: &repo.id,
+                        repo_full_name: &repo.full_name,
+                        number: (i + 1) as i64,
+                        title: &format!("Issue {i}"),
+                        body: "",
+                        state: IssueState::Open,
+                        column_id: Some("col-todo"),
+                        author: Some("alice"),
+                        assignees: &[],
+                        labels: &[],
+                    }));
                 }
                 upsert_issues_batch(conn, &issues)?;
 
@@ -2227,19 +2330,19 @@ mod tests {
 
                 for i in 0..6 {
                     let id = format!("I_rem_{case}_{i}");
-                    let iss = make_remote_issue(
-                        &id,
-                        &repo.id,
-                        &repo.full_name,
-                        (i + 1) as i64,
-                        &format!("Remote {i}"),
-                        "",
-                        IssueState::Open,
-                        Some("col-todo"),
-                        Some("alice"),
-                        &[],
-                        &[],
-                    );
+                    let iss = make_remote_issue(RemoteIssue {
+                        id: &id,
+                        repo_id: &repo.id,
+                        repo_full_name: &repo.full_name,
+                        number: (i + 1) as i64,
+                        title: &format!("Remote {i}"),
+                        body: "",
+                        state: IssueState::Open,
+                        column_id: Some("col-todo"),
+                        author: Some("alice"),
+                        assignees: &[],
+                        labels: &[],
+                    });
                     upsert_issue(conn, &iss)?;
                     remote_ids.push(id.clone());
 
@@ -2264,7 +2367,10 @@ mod tests {
                 mark_missing_open_issues_closed(conn, &repo.id, &returned_open_ids)?;
 
                 // Local unsynced issue MUST remain OPEN.
-                assert_eq!(get_issue_by_id(conn, &local_issue.id)?.state, IssueState::Open);
+                assert_eq!(
+                    get_issue_by_id(conn, &local_issue.id)?.state,
+                    IssueState::Open
+                );
 
                 // Every remote issue in returned_open_ids OR pending_ids MUST remain OPEN;
                 // every other missing remote issue MUST be marked CLOSED.
@@ -2273,7 +2379,11 @@ mod tests {
                     if returned_open_ids.contains(id) || pending_ids.contains(id) {
                         assert_eq!(st, IssueState::Open, "protected issue {id} was closed");
                     } else {
-                        assert_eq!(st, IssueState::Closed, "missing issue {id} should be closed");
+                        assert_eq!(
+                            st,
+                            IssueState::Closed,
+                            "missing issue {id} should be closed"
+                        );
                     }
                 }
                 Ok(())
@@ -2296,30 +2406,31 @@ mod tests {
                 let local_target_col = cols[rng.range(cols.len())];
                 let stale_remote_col = cols[rng.range(cols.len())];
 
-                let initial = make_remote_issue(
-                    &issue_id,
-                    &repo.id,
-                    &repo.full_name,
-                    42,
-                    "Race condition test",
-                    "body",
-                    IssueState::Open,
-                    Some(initial_col),
-                    Some("alice"),
-                    &[],
-                    &[],
-                );
+                let initial = make_remote_issue(RemoteIssue {
+                    id: &issue_id,
+                    repo_id: &repo.id,
+                    repo_full_name: &repo.full_name,
+                    number: 42,
+                    title: "Race condition test",
+                    body: "body",
+                    state: IssueState::Open,
+                    column_id: Some(initial_col),
+                    author: Some("alice"),
+                    assignees: &[],
+                    labels: &[],
+                });
                 upsert_issue(conn, &initial)?;
 
                 let is_state_mutation = rng.coin();
-                let expected_title;
-                let expected_body;
-                let expected_state;
-                let expected_col;
-                let expected_labels;
-                let expected_assignees;
 
-                if is_state_mutation {
+                let (
+                    expected_title,
+                    expected_body,
+                    expected_state,
+                    expected_col,
+                    expected_labels,
+                    expected_assignees,
+                ) = if is_state_mutation {
                     let target_state = if rng.coin() {
                         IssueState::Closed
                     } else {
@@ -2338,15 +2449,16 @@ mod tests {
                         },
                     )?;
                     outbox::enqueue(conn, outbox::ACTION_UPDATE_ISSUE, &rollback)?;
-                    expected_title = updated.title;
-                    expected_body = updated.body;
-                    expected_state = updated.state;
-                    expected_col = updated.column_id;
-                    expected_labels = updated.labels;
-                    expected_assignees = updated.assignees;
+                    (
+                        updated.title,
+                        updated.body,
+                        updated.state,
+                        updated.column_id,
+                        updated.labels,
+                        updated.assignees,
+                    )
                 } else {
-                    let (prev, prev_labels) =
-                        move_issue_column(conn, &issue_id, local_target_col)?;
+                    let (prev, prev_labels) = move_issue_column(conn, &issue_id, local_target_col)?;
                     outbox::enqueue(
                         conn,
                         outbox::ACTION_MOVE_STATUS,
@@ -2358,13 +2470,15 @@ mod tests {
                         },
                     )?;
                     let moved = get_issue_by_id(conn, &issue_id)?;
-                    expected_title = moved.title;
-                    expected_body = moved.body;
-                    expected_state = moved.state;
-                    expected_col = moved.column_id;
-                    expected_labels = moved.labels;
-                    expected_assignees = moved.assignees;
-                }
+                    (
+                        moved.title,
+                        moved.body,
+                        moved.state,
+                        moved.column_id,
+                        moved.labels,
+                        moved.assignees,
+                    )
+                };
 
                 // Simulate a stale remote poll returning conflicting values across all 6 mutable fields.
                 let stale_remote_state = if expected_state == IssueState::Open {
@@ -2372,19 +2486,19 @@ mod tests {
                 } else {
                     IssueState::Open
                 };
-                let stale = make_remote_issue(
-                    &issue_id,
-                    &repo.id,
-                    &repo.full_name,
-                    42,
-                    "Stale remote title",
-                    "Stale remote body",
-                    stale_remote_state,
-                    Some(stale_remote_col),
-                    Some("alice"),
-                    &["bob"],
-                    &["stale-label"],
-                );
+                let stale = make_remote_issue(RemoteIssue {
+                    id: &issue_id,
+                    repo_id: &repo.id,
+                    repo_full_name: &repo.full_name,
+                    number: 42,
+                    title: "Stale remote title",
+                    body: "Stale remote body",
+                    state: stale_remote_state,
+                    column_id: Some(stale_remote_col),
+                    author: Some("alice"),
+                    assignees: &["bob"],
+                    labels: &["stale-label"],
+                });
                 upsert_issues_batch(conn, &[stale])?;
 
                 // Also verify targeted linked_prs enrichment never clobbers pending mutations.
@@ -2398,12 +2512,30 @@ mod tests {
                 update_issue_linked_prs(conn, &issue_id, &enriched_prs)?;
 
                 let after = get_issue_by_id(conn, &issue_id)?;
-                assert_eq!(after.title, expected_title, "case {case}: stale poll overwrote title");
-                assert_eq!(after.body, expected_body, "case {case}: stale poll overwrote body");
-                assert_eq!(after.state, expected_state, "case {case}: stale poll overwrote state");
-                assert_eq!(after.column_id, expected_col, "case {case}: stale poll overwrote column_id");
-                assert_eq!(after.labels, expected_labels, "case {case}: stale poll overwrote labels");
-                assert_eq!(after.assignees, expected_assignees, "case {case}: stale poll overwrote assignees");
+                assert_eq!(
+                    after.title, expected_title,
+                    "case {case}: stale poll overwrote title"
+                );
+                assert_eq!(
+                    after.body, expected_body,
+                    "case {case}: stale poll overwrote body"
+                );
+                assert_eq!(
+                    after.state, expected_state,
+                    "case {case}: stale poll overwrote state"
+                );
+                assert_eq!(
+                    after.column_id, expected_col,
+                    "case {case}: stale poll overwrote column_id"
+                );
+                assert_eq!(
+                    after.labels, expected_labels,
+                    "case {case}: stale poll overwrote labels"
+                );
+                assert_eq!(
+                    after.assignees, expected_assignees,
+                    "case {case}: stale poll overwrote assignees"
+                );
                 assert_eq!(after.linked_prs, enriched_prs);
                 Ok(())
             })
@@ -2467,23 +2599,23 @@ mod tests {
                 if i % 7 == 0 {
                     mentioned_cache.push(id.clone());
                 }
-                issues.push(make_remote_issue(
-                    &id,
-                    &repo.id,
-                    &repo.full_name,
-                    (i + 1) as i64,
-                    &title,
-                    &body,
-                    if i % 6 == 0 {
+                issues.push(make_remote_issue(RemoteIssue {
+                    id: &id,
+                    repo_id: &repo.id,
+                    repo_full_name: &repo.full_name,
+                    number: (i + 1) as i64,
+                    title: &title,
+                    body: &body,
+                    state: if i % 6 == 0 {
                         IssueState::Closed
                     } else {
                         IssueState::Open
                     },
-                    Some("col-todo"),
-                    Some(author),
-                    &assignees,
-                    &labels,
-                ));
+                    column_id: Some("col-todo"),
+                    author: Some(author),
+                    assignees: &assignees,
+                    labels: &labels,
+                }));
             }
             upsert_issues_batch(conn, &issues)?;
             save_mentioned_issue_ids(conn, &mentioned_cache)?;
@@ -2566,19 +2698,19 @@ mod tests {
             }
 
             // Also verify reopening a closed issue without column_id restores a valid column from labels / Todo fallback.
-            let closed_no_col = make_remote_issue(
-                "I_reopen_1",
-                "R_vc_0",
-                "utopiabuilder/svc-0",
-                999,
-                "Closed task",
-                "",
-                IssueState::Closed,
-                None,
-                Some("alice"),
-                &[],
-                &["status:in-review"],
-            );
+            let closed_no_col = make_remote_issue(RemoteIssue {
+                id: "I_reopen_1",
+                repo_id: "R_vc_0",
+                repo_full_name: "utopiabuilder/svc-0",
+                number: 999,
+                title: "Closed task",
+                body: "",
+                state: IssueState::Closed,
+                column_id: None,
+                author: Some("alice"),
+                assignees: &[],
+                labels: &["status:in-review"],
+            });
             upsert_issue(conn, &closed_no_col)?;
             let (reopened, _) = update_issue_local(
                 conn,
@@ -2610,25 +2742,24 @@ mod tests {
 
                 for i in 0..12 {
                     let count = rng.range(3); // 0, 1, or 2 assignees
-                    let assignees: Vec<&str> = (0..count)
-                        .map(|_| users[rng.range(users.len())])
-                        .collect();
+                    let assignees: Vec<&str> =
+                        (0..count).map(|_| users[rng.range(users.len())]).collect();
                     if assignees.is_empty() {
                         expected_unassigned += 1;
                     }
-                    issues.push(make_remote_issue(
-                        &format!("I_ua_{case}_{i}"),
-                        &repo.id,
-                        &repo.full_name,
-                        (i + 1) as i64,
-                        &format!("Issue {i}"),
-                        "",
-                        IssueState::Open,
-                        Some("col-todo"),
-                        Some("alice"),
-                        &assignees,
-                        &[],
-                    ));
+                    issues.push(make_remote_issue(RemoteIssue {
+                        id: &format!("I_ua_{case}_{i}"),
+                        repo_id: &repo.id,
+                        repo_full_name: &repo.full_name,
+                        number: (i + 1) as i64,
+                        title: &format!("Issue {i}"),
+                        body: "",
+                        state: IssueState::Open,
+                        column_id: Some("col-todo"),
+                        author: Some("alice"),
+                        assignees: &assignees,
+                        labels: &[],
+                    }));
                 }
                 upsert_issues_batch(conn, &issues)?;
 
@@ -2656,19 +2787,19 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         db.with_conn(|conn| {
             let repo = seed_repo(conn);
-            let mut issue = make_remote_issue(
-                "I_comments_1",
-                &repo.id,
-                &repo.full_name,
-                42,
-                "Track new comments",
-                "",
-                IssueState::Open,
-                Some("col-todo"),
-                Some("alice"),
-                &[],
-                &[],
-            );
+            let mut issue = make_remote_issue(RemoteIssue {
+                id: "I_comments_1",
+                repo_id: &repo.id,
+                repo_full_name: &repo.full_name,
+                number: 42,
+                title: "Track new comments",
+                body: "",
+                state: IssueState::Open,
+                column_id: Some("col-todo"),
+                author: Some("alice"),
+                assignees: &[],
+                labels: &[],
+            });
             issue.comments_count = 3;
             upsert_issue(conn, &issue)?;
 
@@ -2766,19 +2897,19 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         db.with_conn(|conn| {
             let repo = seed_repo(conn);
-            let issue = make_remote_issue(
-                "I_hide_1",
-                &repo.id,
-                &repo.full_name,
-                77,
-                "Hide me locally",
-                "",
-                IssueState::Open,
-                Some("col-todo"),
-                Some("alice"),
-                &[],
-                &[],
-            );
+            let issue = make_remote_issue(RemoteIssue {
+                id: "I_hide_1",
+                repo_id: &repo.id,
+                repo_full_name: &repo.full_name,
+                number: 77,
+                title: "Hide me locally",
+                body: "",
+                state: IssueState::Open,
+                column_id: Some("col-todo"),
+                author: Some("alice"),
+                assignees: &[],
+                labels: &[],
+            });
             upsert_issue(conn, &issue)?;
             pin_issue(conn, &issue.id)?;
 
@@ -2832,19 +2963,19 @@ mod tests {
             };
             upsert_repository(conn, &repo, None)?;
 
-            let mut issue = make_remote_issue(
-                "I_tx_1",
-                &repo.id,
-                &repo.full_name,
-                10,
-                "Payment API",
-                "",
-                IssueState::Open,
-                Some("col-todo"),
-                Some("alice"),
-                &[],
-                &[],
-            );
+            let mut issue = make_remote_issue(RemoteIssue {
+                id: "I_tx_1",
+                repo_id: &repo.id,
+                repo_full_name: &repo.full_name,
+                number: 10,
+                title: "Payment API",
+                body: "",
+                state: IssueState::Open,
+                column_id: Some("col-todo"),
+                author: Some("alice"),
+                assignees: &[],
+                labels: &[],
+            });
             issue.dependencies = IssueDependencies {
                 blocks: vec![crate::models::IssueDependencyRef {
                     id: "I_tx_2".to_string(),
@@ -2860,19 +2991,19 @@ mod tests {
 
             // Simulate LabelsBackend per-repo transaction calling upsert_issues_in_tx.
             let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
-            let rest_poll = make_remote_issue(
-                "I_tx_1",
-                &repo.id,
-                &repo.full_name,
-                10,
-                "Payment API updated",
-                "",
-                IssueState::Open,
-                Some("col-in-progress"),
-                Some("alice"),
-                &[],
-                &[],
-            );
+            let rest_poll = make_remote_issue(RemoteIssue {
+                id: "I_tx_1",
+                repo_id: &repo.id,
+                repo_full_name: &repo.full_name,
+                number: 10,
+                title: "Payment API updated",
+                body: "",
+                state: IssueState::Open,
+                column_id: Some("col-in-progress"),
+                author: Some("alice"),
+                assignees: &[],
+                labels: &[],
+            });
             upsert_issues_in_tx(&tx, &[rest_poll])?;
             tx.commit()?;
 
@@ -2912,22 +3043,32 @@ mod tests {
                 last_synced_at: None,
             };
             upsert_repositories_batch(conn, &[src.clone(), dst.clone()])?;
-            update_repository_sync_meta(conn, &src.id, Some("W/\"src-etag\""), "2026-01-01T00:00:00Z")?;
-            update_repository_sync_meta(conn, &dst.id, Some("W/\"dst-etag\""), "2026-01-01T00:00:00Z")?;
-
-            let issue = make_remote_issue(
-                "I_old_node",
+            update_repository_sync_meta(
+                conn,
                 &src.id,
-                &src.full_name,
-                5,
-                "Created in wrong repo",
-                "Details",
-                IssueState::Open,
-                Some("col-in-progress"),
-                Some("alice"),
-                &["alice"],
-                &["status:in-progress"],
-            );
+                Some("W/\"src-etag\""),
+                "2026-01-01T00:00:00Z",
+            )?;
+            update_repository_sync_meta(
+                conn,
+                &dst.id,
+                Some("W/\"dst-etag\""),
+                "2026-01-01T00:00:00Z",
+            )?;
+
+            let issue = make_remote_issue(RemoteIssue {
+                id: "I_old_node",
+                repo_id: &src.id,
+                repo_full_name: &src.full_name,
+                number: 5,
+                title: "Created in wrong repo",
+                body: "Details",
+                state: IssueState::Open,
+                column_id: Some("col-in-progress"),
+                author: Some("alice"),
+                assignees: &["alice"],
+                labels: &["status:in-progress"],
+            });
             upsert_issue(conn, &issue)?;
             pin_issue(conn, &issue.id)?;
             insert_issue_comment(
@@ -3005,42 +3146,38 @@ mod tests {
             };
             upsert_repositories_batch(conn, &[src.clone(), dst.clone()])?;
 
-            let original = make_remote_issue(
-                "I_orig",
-                &src.id,
-                &src.full_name,
-                7,
-                "Wrong org issue",
-                "Body",
-                IssueState::Open,
-                Some("col-todo"),
-                Some("alice"),
-                &[],
-                &["status:todo"],
-            );
+            let original = make_remote_issue(RemoteIssue {
+                id: "I_orig",
+                repo_id: &src.id,
+                repo_full_name: &src.full_name,
+                number: 7,
+                title: "Wrong org issue",
+                body: "Body",
+                state: IssueState::Open,
+                column_id: Some("col-todo"),
+                author: Some("alice"),
+                assignees: &[],
+                labels: &["status:todo"],
+            });
             upsert_issue(conn, &original)?;
             pin_issue(conn, &original.id)?;
 
-            let created = make_remote_issue(
-                "I_dest_new",
-                &dst.id,
-                &dst.full_name,
-                1,
-                "Wrong org issue",
-                "Body\n\n---\n_Moved from org-a/wrong-repo#7_",
-                IssueState::Open,
-                Some("col-todo"),
-                Some("alice"),
-                &[],
-                &["status:todo"],
-            );
+            let created = make_remote_issue(RemoteIssue {
+                id: "I_dest_new",
+                repo_id: &dst.id,
+                repo_full_name: &dst.full_name,
+                number: 1,
+                title: "Wrong org issue",
+                body: "Body\n\n---\n_Moved from org-a/wrong-repo#7_",
+                state: IssueState::Open,
+                column_id: Some("col-todo"),
+                author: Some("alice"),
+                assignees: &[],
+                labels: &["status:todo"],
+            });
 
-            let saved = record_cross_owner_transfer(
-                conn,
-                &original.id,
-                &created,
-                "2026-01-05T00:00:00Z",
-            )?;
+            let saved =
+                record_cross_owner_transfer(conn, &original.id, &created, "2026-01-05T00:00:00Z")?;
 
             assert_eq!(saved.id, "I_dest_new");
             assert_eq!(saved.state, IssueState::Open);

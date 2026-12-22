@@ -36,18 +36,16 @@ pub fn run() {
         .setup(|app| {
             #[cfg(windows)]
             if let Some(window) = app.get_webview_window("main") {
-                commands::top_dock::install(window.hwnd()?.0, app.handle().clone());
+                commands::top_dock::install(&window, app.handle().clone())?;
             }
             let data_dir = app
                 .path()
                 .app_data_dir()
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+                .map_err(|e| std::io::Error::other(e.to_string()))?;
             let db_path = data_dir.join("gh-board.sqlite");
 
-            let db = Database::open(&db_path)
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
-            let github = GitHubClient::new()
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+            let db = Database::open(&db_path).map_err(|e| std::io::Error::other(e.to_string()))?;
+            let github = GitHubClient::new().map_err(|e| std::io::Error::other(e.to_string()))?;
             let sync = Arc::new(SyncEngine::new(db.clone(), github.clone()));
 
             app.manage(AppState {
@@ -68,7 +66,6 @@ pub fn run() {
             commands::auth::auth_set_pat,
             commands::auth::auth_logout,
             commands::auth::open_external_url,
-            commands::drop_paste::drop_issue_link_at_cursor,
             commands::drop_paste::start_external_drag_watch,
             commands::drop_paste::stop_external_drag_watch,
             commands::board::get_board_snapshot,

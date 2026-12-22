@@ -1,3 +1,4 @@
+import { useWorkspaceClock } from '../lib/useWorkspaceClock';
 import { useEffect, useMemo, useState } from 'react';
 import { useBoardStore } from '../store/boardStore';
 import { getBoardSnapshot } from './tauri';
@@ -16,6 +17,7 @@ function discussion(cached: IssueComment[] = [], recent: IssueComment[] = []) {
 export type TodayItems = ReturnType<typeof useTodayItems>;
 
 export function useTodayItems() {
+  const revision = useBoardStore(s => s.workspaceRevision);
   const board = useBoardStore((s) => s.snapshot);
   const filter = useBoardStore((s) => s.filter);
   const filtered = Boolean(filter.quickView !== 'board' || filter.repoIds.length ||
@@ -37,7 +39,7 @@ export function useTodayItems() {
       if (active) setUnfiltered(null);
     });
     return () => { active = false; };
-  }, [board, filtered, filter.showHiddenRepos]);
+  }, [revision, board.currentUser, board.syncStatus.lastSyncedAt, filtered, filter.showHiddenRepos]);
 
   const snapshot = filtered && unfiltered && unfiltered.currentUser === board.currentUser
     ? unfiltered : board;
@@ -45,12 +47,7 @@ export function useTodayItems() {
   const contexts = useWorkflow((s) => s.contexts);
   const fields = useWorkflow((s) => s.privateFields);
 
-  const [now, setNow] = useState(() => Date.now());
-
-  useEffect(() => {
-    const id = window.setInterval(() => setNow(Date.now()), 30_000);
-    return () => window.clearInterval(id);
-  }, []);
+  const now = useWorkspaceClock();
 
   const colNames = useMemo(
     () => new Map(snapshot.columns.map((c) => [c.id, c.name])),

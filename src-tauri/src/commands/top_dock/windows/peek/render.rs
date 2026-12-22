@@ -26,6 +26,7 @@ fn count(n: u32) -> String {
 // Keep one top-down BGRA DIB and its original pixels. Each reveal reuses the
 // text and gradient, changing only the crop and the rounded lower edge.
 pub(super) struct Surface {
+    fonts: [HFONT; 4],
     dc: HDC,
     bitmap: HBITMAP,
     old: HGDIOBJ,
@@ -40,6 +41,11 @@ impl Drop for Surface {
         unsafe {
             SelectObject(self.dc, self.old);
             DeleteObject(self.bitmap);
+            for font in self.fonts {
+                if !font.is_null() {
+                    DeleteObject(font);
+                }
+            }
             DeleteDC(self.dc);
         }
     }
@@ -49,6 +55,9 @@ impl Surface {
     pub unsafe fn new(scale: f64) -> Option<Self> {
         let width = (480. * scale).round() as i32;
         let height = (MAX_HEIGHT as f64 * scale).round() as i32;
+        if !(0.1..=5.).contains(&scale) {
+            return None;
+        }
         let dc = CreateCompatibleDC(null_mut());
         if dc.is_null() {
             return None;
@@ -66,14 +75,36 @@ impl Surface {
         };
         let mut data = null_mut();
         let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut data, null_mut(), 0);
-        if bitmap.is_null() {
+        if bitmap.is_null() || data.is_null() {
+            if !bitmap.is_null() {
+                DeleteObject(bitmap);
+            }
             DeleteDC(dc);
             return None;
         }
         let old = SelectObject(dc, bitmap);
         SetBkMode(dc, TRANSPARENT as _);
         let source = vec![0; (width * height) as usize];
+        let fonts = [12, 13, 14, 15].map(|size| {
+            CreateFontW(
+                -((size as f64 * scale).round() as i32),
+                0,
+                0,
+                0,
+                if size >= 13 { 600 } else { 500 },
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                ANTIALIASED_QUALITY as _,
+                0,
+                w!("Segoe UI"),
+            )
+        });
         Some(Self {
+            fonts,
             dc,
             bitmap,
             old,
@@ -89,22 +120,10 @@ impl Surface {
     }
 
     unsafe fn label(&self, text: &str, bounds: [i32; 4], size: i32, color: u32, align: u32) {
-        let font = CreateFontW(
-            -self.px(size),
-            0,
-            0,
-            0,
-            if size >= 13 { 600 } else { 500 },
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            ANTIALIASED_QUALITY as _,
-            0,
-            w!("Segoe UI"),
-        );
+        let font = self.fonts[(size - 12).clamp(0, 3) as usize];
+        if font.is_null() {
+            return;
+        }
         let old = SelectObject(self.dc, font);
         SetTextColor(self.dc, color.swap_bytes() >> 8);
         let [left, top, right, bottom] = bounds.map(|v| self.px(v));
@@ -123,7 +142,6 @@ impl Surface {
             align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
         );
         SelectObject(self.dc, old);
-        DeleteObject(font);
     }
 
     pub unsafe fn paint(&mut self, s: &Summary, now: i64) {
@@ -213,6 +231,8 @@ impl Surface {
             );
         }
         GdiFlush();
+        // GDI has finished writing the DIB. Reborrow only after the flush.
+        let pixels = std::slice::from_raw_parts(self.bits, self.source.len());
         for (dst, src) in self.source.iter_mut().zip(pixels.iter()) {
             *dst = *src | 0xff000000;
         }
@@ -227,6 +247,13 @@ impl Surface {
         reveal: u8,
         glow: u8,
     ) {
+        if height <= 0
+            || width <= 0
+            || width > self.width
+            || height > self.source.len() as i32 / self.width
+        {
+            return;
+        }
         let x0 = (self.width - width) / 2;
         let radius = self.px(16).min(height);
         let pixels = std::slice::from_raw_parts_mut(self.bits, self.source.len());
@@ -271,7 +298,7 @@ impl Surface {
                 for idx in [row + x as usize, row + (width - 1 - x) as usize] {
                     let c = pixels[idx];
                     pixels[idx] = (a << 24)
-                        | (((c & 0xff00ff) * a / 255) & 0xff00ff)
+                        | ((((c >> 16 & 255) * a / 255) << 16) | ((c & 255) * a / 255))
                         | (((c & 0xff00) * a / 255) & 0xff00);
                 }
             }

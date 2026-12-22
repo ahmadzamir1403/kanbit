@@ -267,7 +267,7 @@ export function CreateIssueModal() {
           <button
             type="button"
             onClick={closeCreateModal}
-            aria-label="Close create issue dialog"
+            data-dismiss-dialog aria-label="Close create issue dialog"
             className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] ui-transition-colors"
           >
             <X className="h-4 w-4" />

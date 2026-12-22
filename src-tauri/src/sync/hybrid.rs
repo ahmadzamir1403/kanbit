@@ -23,7 +23,8 @@ impl HybridBackend {
         project_id: String,
         tracked_repo_ids: Vec<String>,
     ) -> Self {
-        let projects = ProjectsV2Backend::new(db.clone(), github.clone(), token.clone(), project_id);
+        let projects =
+            ProjectsV2Backend::new(db.clone(), github.clone(), token.clone(), project_id);
         let labels = LabelsBackend::new(db, github, token, tracked_repo_ids);
         Self { projects, labels }
     }
@@ -40,10 +41,14 @@ impl StatusBackend for HybridBackend {
         }
     }
 
-    async fn fetch_items(&self, cursor: Option<&str>, app: Option<&tauri::AppHandle>) -> Result<SyncBatch, SyncError> {
+    async fn fetch_items(
+        &self,
+        _cursor: Option<&str>,
+        app: Option<&tauri::AppHandle>,
+    ) -> Result<SyncBatch, SyncError> {
         // Label rows are already persisted. Apply project overrides last.
         let (project_batch, label_batch) = tokio::try_join!(
-            self.projects.fetch_items(cursor, app),
+            self.projects.fetch_items(None, app),
             self.labels.fetch_items(None, app)
         )?;
 
@@ -62,10 +67,14 @@ impl StatusBackend for HybridBackend {
         target_column: &BoardColumn,
     ) -> Result<(), SyncError> {
         // 1. Update GitHub Project v2 Status single-select field.
-        self.projects.move_item_status(issue_id, target_column).await?;
+        self.projects
+            .move_item_status(issue_id, target_column)
+            .await?;
 
         // 2. Mirror the corresponding `status:*` label on the GitHub issue.
-        self.labels.move_item_status(issue_id, target_column).await?;
+        self.labels
+            .move_item_status(issue_id, target_column)
+            .await?;
 
         Ok(())
     }

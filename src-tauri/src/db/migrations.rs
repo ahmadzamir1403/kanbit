@@ -48,6 +48,8 @@ CREATE TABLE IF NOT EXISTS issues (
     project_item_id     TEXT,
     parent_issue_id     TEXT,
     author_login        TEXT,
+    author_avatar_url   TEXT,
+    enriched_at         TEXT,
     assignees_json      TEXT NOT NULL DEFAULT '[]',
     labels_json         TEXT NOT NULL DEFAULT '[]',
     linked_prs_json     TEXT NOT NULL DEFAULT '[]',
@@ -115,6 +117,9 @@ pub fn run_migrations(conn: &Connection) -> AppResult<()> {
     conn.execute_batch(SCHEMA_V1)?;
     migrate_issue_comment_columns(conn)?;
     seed_default_label_columns(conn)?;
+    if conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? == 0 {
+        conn.pragma_update(None, "user_version", 1)?;
+    }
     Ok(())
 }
 

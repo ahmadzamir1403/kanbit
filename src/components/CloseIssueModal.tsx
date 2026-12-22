@@ -1,19 +1,16 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Loader2, X, XCircle } from 'lucide-react';
-import { useBoardStore } from '../store/boardStore';
+import { findWorkspaceIssue, useBoardStore } from '../store/boardStore';
 
 export function CloseIssueModal() {
   const pendingCloseIssueId = useBoardStore((s) => s.pendingCloseIssueId);
-  const snapshot = useBoardStore((s) => s.snapshot);
   const cancelCloseIssue = useBoardStore((s) => s.cancelCloseIssue);
   const confirmCloseIssue = useBoardStore((s) => s.confirmCloseIssue);
 
   const [comment, setComment] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const issue = pendingCloseIssueId
-    ? snapshot.issues.find((item) => item.id === pendingCloseIssueId) ?? null
-    : null;
+  const issue = useBoardStore(s => pendingCloseIssueId ? findWorkspaceIssue(s, pendingCloseIssueId) : null);
 
   useEffect(() => {
     if (!pendingCloseIssueId) return;
@@ -72,7 +69,7 @@ export function CloseIssueModal() {
             type="button"
             onClick={cancelCloseIssue}
             disabled={isSubmitting}
-            aria-label="Cancel issue closure"
+            data-dismiss-dialog aria-label="Cancel issue closure"
             className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 ui-transition-colors"
           >
             <X className="h-4 w-4" />

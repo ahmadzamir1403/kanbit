@@ -2,7 +2,8 @@ use std::time::Duration;
 
 use keyring::Entry;
 use serde::Deserialize;
-use tauri::{AppHandle, Emitter};
+use std::sync::atomic::{AtomicU64, Ordering};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::process::Command;
 use tracing::{info, warn};
 
@@ -10,6 +11,37 @@ use crate::db::{queries, Database};
 use crate::error::{AppError, AppResult};
 use crate::github::GitHubClient;
 use crate::models::{AuthMethod, AuthState, DeviceCodePrompt};
+
+// Commands may run concurrently, but a credential change must wait for all
+// outstanding account reads and writes, including remote catalog fetches.
+pub static SESSION: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+static LOGIN: AtomicU64 = AtomicU64::new(0);
+pub fn cancel_device_flow() -> u64 {
+    LOGIN.fetch_add(1, Ordering::SeqCst) + 1
+}
+
+fn check_owner(db: &Database, login: &str) -> AppResult<()> {
+    let owner = load_auth_meta(db)?.and_then(|m| m.username);
+    if owner.is_none()
+        && db.with_conn(|conn| {
+            Ok(conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM repositories) OR EXISTS(SELECT 1 FROM sync_outbox)",
+                [],
+                |row| row.get::<_, bool>(0),
+            )?)
+        })?
+    {
+        return Err(AppError::InvalidInput(
+            "Clear the previous workspace in Settings before signing in.".into(),
+        ));
+    }
+    if owner.is_some_and(|old| !old.eq_ignore_ascii_case(login)) {
+        return Err(AppError::InvalidInput(
+            "Sign out before changing GitHub accounts.".into(),
+        ));
+    }
+    Ok(())
+}
 
 const KEYRING_SERVICE: &str = "gh-board";
 const KEYRING_USERNAME: &str = "github_token";
@@ -71,10 +103,15 @@ fn load_auth_meta(db: &Database) -> AppResult<Option<AuthState>> {
 pub async fn hydrate_remote_catalog(db: &Database, github: &GitHubClient, token: &str) {
     match github.list_user_repos(token).await {
         Ok(remote_repos) => {
-            if let Err(err) = db.with_conn(|conn| queries::upsert_repositories_batch(conn, &remote_repos)) {
+            if let Err(err) =
+                db.with_conn(|conn| queries::upsert_repositories_batch(conn, &remote_repos))
+            {
                 warn!("Failed to upsert discovered repositories into SQLite: {err}");
             } else {
-                info!("Hydrated {} repositories after authentication", remote_repos.len());
+                info!(
+                    "Hydrated {} repositories after authentication",
+                    remote_repos.len()
+                );
             }
         }
         Err(err) => {
@@ -172,6 +209,7 @@ pub async fn import_gh_cli(db: &Database, github: &GitHubClient) -> AppResult<Au
     }
 
     let validated = github.validate_token(&token).await?;
+    check_owner(db, &validated.login)?;
     store_token(&token)?;
 
     let state = AuthState {
@@ -202,6 +240,7 @@ pub async fn set_pat(
     }
 
     let validated = github.validate_token(token).await?;
+    check_owner(db, &validated.login)?;
     store_token(token)?;
 
     let state = AuthState {
@@ -217,11 +256,25 @@ pub async fn set_pat(
     Ok(state)
 }
 
-/// Clears the token from Windows Credential Manager and removes cached auth metadata.
+/// Remove the keyring credential and all account data before another login.
 pub fn logout(db: &Database) -> AppResult<()> {
-    delete_token()?;
-    db.with_conn(|conn| queries::delete_setting(conn, AUTH_META_KEY))?;
-    Ok(())
+    db.with_conn_mut(|conn| {
+        let tx = conn.transaction()?;
+        clear_workspace(&tx)?;
+        delete_token()?;
+        tx.commit()?;
+        Ok(())
+    })
+}
+
+fn clear_workspace(conn: &rusqlite::Connection) -> AppResult<()> {
+    conn.execute_batch(
+        "DELETE FROM sync_outbox; DELETE FROM issue_comments;
+        DELETE FROM hidden_issues; DELETE FROM pinned_items; DELETE FROM issues;
+        DELETE FROM board_columns; DELETE FROM projects_v2; DELETE FROM repositories;
+        DELETE FROM app_settings;",
+    )?;
+    crate::db::migrations::seed_default_label_columns(conn)
 }
 
 #[derive(Debug, Deserialize)]
@@ -268,6 +321,7 @@ pub async fn start_device_flow(
     db: Database,
     github: GitHubClient,
 ) -> AppResult<DeviceCodePrompt> {
+    let attempt = cancel_device_flow();
     let client_id = std::env::var("GH_BOARD_OAUTH_CLIENT_ID")
         .ok()
         .filter(|v| !v.trim().is_empty())
@@ -313,6 +367,9 @@ pub async fn start_device_flow(
         while tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_secs(poll_secs)).await;
 
+            if LOGIN.load(Ordering::SeqCst) != attempt {
+                break;
+            }
             let poll_res = github
                 .http()
                 .post("https://github.com/login/oauth/access_token")
@@ -344,7 +401,15 @@ pub async fn start_device_flow(
             if let Some(access_token) = body.access_token {
                 match github.validate_token(&access_token).await {
                     Ok(validated) => {
-                        if let Err(e) = store_token(&access_token) {
+                        let app_state = app.state::<crate::AppState>();
+                        let _session = SESSION.write().await;
+                        let _cycle = app_state.sync.acquire_cycle_lock().await;
+                        if LOGIN.load(Ordering::SeqCst) != attempt {
+                            break;
+                        }
+                        if let Err(e) = check_owner(&db, &validated.login)
+                            .and_then(|_| store_token(&access_token))
+                        {
                             warn!("Failed to store device-flow token in keyring: {e}");
                             break;
                         }
@@ -355,9 +420,15 @@ pub async fn start_device_flow(
                             avatar_url: validated.avatar_url,
                             scopes: validated.scopes,
                         };
-                        let _ = save_auth_meta(&db, &state);
+                        if let Err(e) = save_auth_meta(&db, &state) {
+                            warn!("{e}");
+                            break;
+                        }
                         hydrate_remote_catalog(&db, &github, &access_token).await;
-                        info!("Completed GitHub OAuth device flow for {:?}", state.username);
+                        info!(
+                            "Completed GitHub OAuth device flow for {:?}",
+                            state.username
+                        );
                         let _ = app.emit("board:updated", ());
                     }
                     Err(e) => {
@@ -455,9 +526,9 @@ mod tests {
                         "case {case}: auth error '{msg}' must surface error code '{err_code}'"
                     );
                 }
-                other => panic!(
-                    "case {case}: error JSON must return Err(AppError::Auth), got {other:?}"
-                ),
+                other => {
+                    panic!("case {case}: error JSON must return Err(AppError::Auth), got {other:?}")
+                }
             }
         }
 
@@ -472,4 +543,27 @@ mod tests {
         assert_eq!(valid.user_code, "WXYZ-9999");
         assert_eq!(valid.interval, 5);
     }
+}
+
+#[test]
+fn logout_reset_removes_private_data_and_reseeds_columns() {
+    let db = Database::open_in_memory().unwrap();
+    db.transaction(|conn| {
+        queries::set_setting(conn, AUTH_META_KEY, "secret")?;
+        crate::db::outbox::enqueue(
+            conn,
+            "UPDATE_ISSUE",
+            &serde_json::json!({"issueId":"private"}),
+        )?;
+        clear_workspace(conn)?;
+        assert_eq!(crate::db::outbox::pending_count(conn)?, 0);
+        assert!(queries::get_setting(conn, AUTH_META_KEY)?.is_none());
+        assert_eq!(
+            conn.query_row("select count(*) from board_columns", [], |row| row
+                .get::<_, usize>(0))?,
+            3
+        );
+        Ok(())
+    })
+    .unwrap();
 }

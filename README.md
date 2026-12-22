@@ -8,8 +8,8 @@ No coding tools or zip files needed:
 
 1. Open the [latest release page](https://github.com/ahmadzamir1403/kanbit/releases/latest).
 2. Under **Assets**, download the installer for your OS:
-   - **Windows:** **`Kanbit_0.9.0_x64-setup.exe`** *(recommended — adds Start Menu & Desktop shortcuts automatically)*, or **`Kanbit-windows-x64.exe`** for a single-file portable app.
-   - **macOS (Apple Silicon & Intel):** **`Kanbit_0.9.0_universal.dmg`** (drag `Kanbit.app` into **Applications**).
+   - **Windows:** **`Kanbit_0.9.1_x64-setup.exe`** *(recommended — adds Start Menu & Desktop shortcuts automatically)*, or **`Kanbit-windows-x64.exe`** for a single-file portable app.
+   - **macOS (Apple Silicon & Intel):** **`Kanbit_0.9.1_universal.dmg`** (drag `Kanbit.app` into **Applications**).
 3. Double-click to install and launch.
    - *Windows SmartScreen ("Windows protected your PC"):* click **More info**, then **Run anyway**.
    - *macOS Gatekeeper (first launch):* open Terminal once and run `xattr -cr /Applications/Kanbit.app`, or go to **System Settings → Privacy & Security → Open Anyway**.

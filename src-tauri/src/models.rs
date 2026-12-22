@@ -3,23 +3,21 @@ use serde::{Deserialize, Serialize};
 /// Synchronization strategy between local Kanban columns and GitHub.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum SyncMode {
     #[serde(alias = "projectsV2")]
     ProjectsV2,
+    #[default]
     Labels,
     Hybrid,
-}
-
-impl Default for SyncMode {
-    fn default() -> Self {
-        Self::Labels
-    }
 }
 
 /// Issue open/closed state matching GitHub and SQLite storage ("OPEN" | "CLOSED").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
+#[derive(Default)]
 pub enum IssueState {
+    #[default]
     Open,
     Closed,
 }
@@ -41,16 +39,12 @@ impl IssueState {
     }
 }
 
-impl Default for IssueState {
-    fn default() -> Self {
-        Self::Open
-    }
-}
-
 /// Sidebar quick filter views.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum QuickView {
+    #[default]
     Board,
     #[serde(alias = "myIssues")]
     MyIssues,
@@ -58,28 +52,18 @@ pub enum QuickView {
     Mentions,
 }
 
-impl Default for QuickView {
-    fn default() -> Self {
-        Self::Board
-    }
-}
-
 /// Authentication source stored in the OS credential manager.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum AuthMethod {
     #[serde(alias = "ghCli")]
     GhCli,
     Pat,
     #[serde(alias = "deviceFlow")]
     DeviceFlow,
+    #[default]
     None,
-}
-
-impl Default for AuthMethod {
-    fn default() -> Self {
-        Self::None
-    }
 }
 
 /// Current authentication status returned to the frontend (never includes raw tokens).
@@ -301,16 +285,12 @@ pub struct ViewCounts {
 /// Current state of the background sync worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum SyncState {
+    #[default]
     Idle,
     Syncing,
     Error,
-}
-
-impl Default for SyncState {
-    fn default() -> Self {
-        Self::Idle
-    }
 }
 
 /// Event payload emitted on `sync:status`.

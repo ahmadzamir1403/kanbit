@@ -1,9 +1,13 @@
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { CloseIssueModal } from './components/CloseIssueModal';
+import { ClosedIssuesDrawer } from './components/ClosedIssuesDrawer';
+import { HiddenIssuesDrawer } from './components/HiddenIssuesDrawer';
 import { IdleScreensaver } from './components/IdleScreensaver';
 import { SidebarPeek } from './components/SidebarPeek';
 import { useDockSummary } from './lib/useDockSummary';
 import { useTodayItems } from './lib/useTodayItems';
-import { TodayView, WorkflowRuntime } from './components/Workflow';
-import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import { TodayView, WorkflowRuntime, SnoozedIssuesDrawer } from './components/Workflow';
+import { Suspense, lazy, useRef, useCallback, useEffect, useState } from 'react';
 import { CommandPalette } from './components/CommandPalette';
 import { CreateIssueModal } from './components/CreateIssueModal';
 import { IssueInspector } from './components/IssueInspector';
@@ -16,7 +20,7 @@ import { UpdateNotice } from './components/UpdateNotice';
 import { WorkspaceDndProvider } from './components/WorkspaceDnd';
 import { resolveBackgroundUrl } from './lib/appearance';
 import { isTauriRuntime, openExternalUrl, setMinimizeToTopEnabled } from './lib/tauri';
-import { useBoardStore } from './store/boardStore';
+import { disposeBoardListeners, useBoardStore } from './store/boardStore';
 
 const ShowcaseView = lazy(() =>
   import('./stageshow/ShowcaseView').then((m) => ({ default: m.ShowcaseView })),
@@ -28,6 +32,8 @@ export function App() {
     void setMinimizeToTopEnabled(minimizeToTopEdge).catch(console.error);
   }, [minimizeToTopEdge]);
 
+  const creating = useBoardStore(s => s.isCreateModalOpen);
+  const settings = useBoardStore(s => s.isSettingsModalOpen);
   const today = useTodayItems();
   useDockSummary(today, minimizeToTopEdge);
   const activeView = useBoardStore((s) => s.activeView);
@@ -57,6 +63,7 @@ export function App() {
 
   useEffect(() => {
     void init();
+    return disposeBoardListeners;
   }, [init]);
 
   useEffect(() => {
@@ -81,6 +88,8 @@ export function App() {
     return () => window.removeEventListener('keydown', close, true);
   }, [overlayOpen]);
 
+  const endResize = useRef<() => void>(() => {});
+  useEffect(() => () => endResize.current(), []);
   const handleSidebarResizeStart = useCallback(
     (event: React.MouseEvent<HTMLDivElement>) => {
       event.preventDefault();
@@ -97,6 +106,7 @@ export function App() {
       };
 
       const handleMouseUp = () => {
+        endResize.current = () => {};
         setIsResizingSidebar(false);
         document.body.style.cursor = prevCursor;
         document.body.style.userSelect = prevSelect;
@@ -104,6 +114,7 @@ export function App() {
         window.removeEventListener('mouseup', handleMouseUp);
       };
 
+      endResize.current = handleMouseUp;
       window.addEventListener('mousemove', handleMouseMove);
       window.addEventListener('mouseup', handleMouseUp);
     },
@@ -171,7 +182,7 @@ export function App() {
           </div>
         }
       >
-        <ShowcaseView onOpenWorkspace={() => setActiveView('workspace')} />
+        <ErrorBoundary><ShowcaseView onOpenWorkspace={() => setActiveView('workspace')} /></ErrorBoundary>
       </Suspense>
     );
   }
@@ -269,15 +280,19 @@ export function App() {
 
             <main className="relative flex min-h-0 flex-1 overflow-hidden">
               {activeView === 'today' ? <TodayView {...today} /> : <KanbanBoard />}
-              <IssueInspector />
+              <ClosedIssuesDrawer />
+              <HiddenIssuesDrawer />
+              <SnoozedIssuesDrawer />
+              <ErrorBoundary><IssueInspector /></ErrorBoundary>
             </main>
           </div>
         </div>
       </WorkspaceDndProvider>
 
-      <CreateIssueModal />
-      <SettingsModal />
-      <CommandPalette />
+      <CloseIssueModal />
+      {creating && <CreateIssueModal />}
+      {settings && <SettingsModal />}
+      {isCommandPaletteOpen && <CommandPalette />}
       <ToastStack />
       <UpdateNotice />
       <WorkflowRuntime />

@@ -38,8 +38,8 @@ const BACKGROUND_TILES: Array<{
   previewUrl?: string;
 }> = [
   { id: 'none', label: 'None' },
-  { id: 'cyberpunk', label: 'Cyberpunk', previewUrl: '/backgrounds/cyberpunk.png' },
-  { id: 'nature', label: 'Nature', previewUrl: '/backgrounds/nature.png' },
+  { id: 'cyberpunk', label: 'Cyberpunk', previewUrl: '/backgrounds/cyberpunk.webp' },
+  { id: 'nature', label: 'Nature', previewUrl: '/backgrounds/nature.webp' },
   { id: 'custom', label: 'Custom' },
 ];
 
@@ -117,6 +117,7 @@ export function SettingsModal() {
   const [repoSearch, setRepoSearch] = useState('');
   const [patInput, setPatInput] = useState('');
   const [authBusy, setAuthBusy] = useState<'gh_cli' | 'pat' | 'device' | 'logout' | null>(null);
+  const [confirmLogout, setConfirmLogout] = useState(false);
   const [savingConfig, setSavingConfig] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [isImportingBg, setIsImportingBg] = useState(false);
@@ -326,7 +327,7 @@ export function SettingsModal() {
           <button
             type="button"
             onClick={closeSettingsModal}
-            aria-label="Close settings dialog"
+            data-dismiss-dialog aria-label="Close settings dialog"
             className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] ui-transition-colors"
           >
             <X className="h-4 w-4" />
@@ -364,10 +365,9 @@ export function SettingsModal() {
                 </p>
               </div>
 
-              {auth.authenticated && (
-                <button
+              <button
                   type="button"
-                  onClick={() => void handleLogout()}
+                  onClick={() => confirmLogout ? void handleLogout() : setConfirmLogout(true)}
                   disabled={authBusy !== null}
                   className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface-elevated)] px-2.5 text-[13px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50 ui-transition-colors"
                 >
@@ -376,11 +376,14 @@ export function SettingsModal() {
                   ) : (
                     <LogOut className="h-3.5 w-3.5" />
                   )}
-                  <span>Sign out</span>
+                  <span>{auth.authenticated ? (confirmLogout ? 'Confirm sign out' : 'Sign out') : (confirmLogout ? 'Confirm removal' : 'Clear local data')}</span>
                 </button>
-              )}
             </div>
 
+            {confirmLogout && <p role="alert" className="text-sm text-[var(--text-secondary)]">
+              This removes private notes, saved filters and unsynced edits from this device.{' '}
+              <button className="underline" onClick={() => setConfirmLogout(false)}>Cancel</button>
+            </p>}
             {/* Quick Auth Actions */}
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <button

@@ -1,18 +1,12 @@
 import type { LinkedPr, PrAction } from './types';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import {
-  MOCK_AUTH_STATE,
-  MOCK_COMMENTS_BY_ISSUE,
-  createInitialMockSnapshot,
-} from './mockData';
 import type {
   AuthState,
   BoardFilter,
   BoardSnapshot,
   CreateIssueInput,
   DeviceCodePrompt,
-  DropPasteResult,
   ExternalDragCompletedEvent,
   ExternalDragStateEvent,
   Issue,
@@ -40,10 +34,20 @@ export function isTauriRuntime(): boolean {
 // In-memory mock backend for standard browser previews (non-Tauri runtime)
 // ---------------------------------------------------------------------------
 
-let mockSnapshot: BoardSnapshot = createInitialMockSnapshot();
-let mockAuth: AuthState = { ...MOCK_AUTH_STATE, scopes: [...MOCK_AUTH_STATE.scopes] };
+const preview = isTauriRuntime() ? null : await import('./mockData');
+export const initialSnapshot: BoardSnapshot = preview?.createInitialMockSnapshot() ?? {
+  issues: [], columns: [], repositories: [], projects: [], pinnedIssueIds: [], currentUser: null,
+  syncConfig: { mode: 'labels', activeProjectId: null, pollIntervalSecs: 60, trackedRepoIds: [] },
+  syncStatus: { state: 'idle', message: null, lastSyncedAt: null, rateLimitRemaining: null, rateLimitTotal: null },
+  viewCounts: { board: 0, myIssues: 0, assigned: 0, mentions: 0 },
+};
+export const initialAuth: AuthState = preview?.MOCK_AUTH_STATE ?? {
+  authenticated: false, method: 'none', username: null, avatarUrl: null, scopes: [],
+};
+let mockSnapshot = preview?.createInitialMockSnapshot() ?? initialSnapshot;
+let mockAuth: AuthState = { ...initialAuth, scopes: [...initialAuth.scopes] };
 const mockComments: Record<string, IssueComment[]> = Object.fromEntries(
-  Object.entries(MOCK_COMMENTS_BY_ISSUE).map(([k, v]) => [k, v.map((c) => ({ ...c }))]),
+  Object.entries(preview?.MOCK_COMMENTS_BY_ISSUE ?? {}).map(([k, v]) => [k, v.map((c) => ({ ...c }))]),
 );
 
 const mockSyncListeners = new Set<(event: SyncStatusEvent) => void>();
@@ -693,13 +697,6 @@ export async function openExternalUrl(url: string): Promise<void> {
   window.open(url, '_blank', 'noopener,noreferrer');
 }
 
-export async function dropIssueLinkAtCursor(url: string): Promise<DropPasteResult> {
-  if (isTauriRuntime()) {
-    return invoke<DropPasteResult>('drop_issue_link_at_cursor', { url });
-  }
-  return { pasted: false, reason: 'browser_preview' };
-}
-
 export async function startExternalDragWatch(params: {
   issueId: string;
   issueNumber: number;
@@ -707,7 +704,7 @@ export async function startExternalDragWatch(params: {
   url: string;
 }): Promise<void> {
   if (isTauriRuntime()) {
-    return invoke<void>('start_external_drag_watch', params);
+    return invoke<void>('start_external_drag_watch', {issueId: params.issueId});
   }
 }
 

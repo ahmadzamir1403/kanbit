@@ -1,4 +1,4 @@
-﻿import { expect, test } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 
 test('linked PR actions require confirmation and the card toggles the inspector', async ({ page }) => {
   await page.goto('/');
@@ -10,13 +10,13 @@ test('linked PR actions require confirmation and the card toggles the inspector'
   await page.keyboard.press('Escape');
   await expect(actions).toHaveAttribute('aria-expanded', 'false');
   await actions.click();
-  await page.getByRole('button', { name: 'Close PR', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Close PR', exact: true }).click();
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(actions).toHaveText('Open');
   await page.keyboard.press('Escape');
   for (const [choice, result] of [['Close PR', 'Closed'], ['Reopen PR', 'Open'], ['Squash and merge', 'Merged']]) {
     await actions.click();
-    await page.getByRole('button', { name: choice, exact: true }).click();
+    await page.getByRole('menuitem', { name: choice, exact: true }).click();
     await page.getByRole('button', { name: 'Confirm', exact: true }).click();
     await expect(page.getByLabel('Linked pull requests')).toContainText(result);
   }

@@ -281,10 +281,13 @@ export const IssueRow = memo(function IssueRow({
         data-repo-full-name={issue.repoFullName}
         onContextMenu={handleContextMenu}
         {...attributes}
-        aria-pressed={bulkSelected}
+        role="group"
+        aria-label={issue.title}
+        aria-current={isSelected || undefined}
         {...listeners}
         onClick={handleSelect}
         onKeyDown={(e) => {
+          if (e.target !== e.currentTarget) return;
           listeners?.onKeyDown?.(e);
           if (!e.defaultPrevented && e.key === 'Enter') {
             e.preventDefault();
@@ -512,12 +515,14 @@ export const IssueRow = memo(function IssueRow({
       data-repo-full-name={issue.repoFullName}
       onContextMenu={handleContextMenu}
       {...attributes}
-      aria-pressed={bulkSelected}
+      role="group"
+        aria-label={issue.title}
+        aria-current={isSelected || undefined}
       {...listeners}
-      role="button"
       tabIndex={isOverlay ? -1 : 0}
       onClick={handleSelect}
       onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return;
         listeners?.onKeyDown?.(e);
         if (!e.defaultPrevented && e.key === 'Enter') {
           e.preventDefault();

@@ -60,6 +60,15 @@ impl Database {
         f(&guard)
     }
 
+    pub fn transaction<T>(&self, f: impl FnOnce(&Connection) -> AppResult<T>) -> AppResult<T> {
+        self.with_conn_mut(|conn| {
+            let tx = conn.transaction()?;
+            let result = f(&tx)?;
+            tx.commit()?;
+            Ok(result)
+        })
+    }
+
     /// Runs a closure with mutable access to the SQLite connection (for transactions).
     pub fn with_conn_mut<F, T>(&self, f: F) -> AppResult<T>
     where
@@ -116,11 +125,7 @@ mod tests {
                 rows.collect::<Result<Vec<String>, _>>()?
             };
 
-            for expected_idx in [
-                "idx_issues_repo",
-                "idx_issues_column",
-                "idx_issues_updated",
-            ] {
+            for expected_idx in ["idx_issues_repo", "idx_issues_column", "idx_issues_updated"] {
                 assert!(
                     indexes.iter().any(|i| i == expected_idx),
                     "missing required index: {expected_idx}"

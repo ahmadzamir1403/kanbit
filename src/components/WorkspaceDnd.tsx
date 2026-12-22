@@ -306,11 +306,11 @@ export function WorkspaceDndProvider({ children }: { children: ReactNode }) {
       if (activeIssueIdRef.current !== null) {
         activeIssueIdRef.current = null;
         setActiveIssueId(null);
-        window.dispatchEvent(
+        document.dispatchEvent(
           new KeyboardEvent('keydown', {
             key: 'Escape',
             code: 'Escape',
-            bubbles: true,
+            bubbles: false,
             cancelable: true,
           }),
         );
@@ -618,7 +618,7 @@ export function WorkspaceDndProvider({ children }: { children: ReactNode }) {
       <DndContext
         sensors={sensors}
         collisionDetection={workspaceCollisionDetection}
-        measuring={{ droppable: { strategy: MeasuringStrategy.Always } }}
+        measuring={{ droppable: { strategy: MeasuringStrategy.WhileDragging } }}
         onDragStart={handleDragStart}
         onDragMove={inertia.onMove}
         onDragOver={handleDragOver}

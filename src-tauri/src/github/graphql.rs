@@ -56,7 +56,9 @@ impl GitHubClient {
 
         let parsed: GraphQLResponse<T> = self.parse_json_response(resp).await?;
 
-        if !parsed.errors.is_empty() {
+        if !parsed.errors.is_empty()
+            && !(query.contains("query IssueEnrichmentBatch(") && parsed.data.is_some())
+        {
             let joined = parsed
                 .errors
                 .into_iter()
@@ -77,7 +79,9 @@ impl GitHubClient {
         issue_id: &str,
         repository_id: &str,
     ) -> AppResult<Value> {
-        self.execute_graphql(token, r#"
+        self.execute_graphql(
+            token,
+            r#"
             mutation TransferIssue($issue: ID!, $repo: ID!) {
                 transferIssue(input: {issueId: $issue, repositoryId: $repo}) {
                     issue {
@@ -87,7 +91,10 @@ impl GitHubClient {
                     }
                 }
             }
-        "#, json!({"issue": issue_id, "repo": repository_id})).await
+        "#,
+            json!({"issue": issue_id, "repo": repository_id}),
+        )
+        .await
     }
 
     /// Lists GitHub Projects v2 accessible to the authenticated viewer (user + org projects).
@@ -338,6 +345,9 @@ impl GitHubClient {
             .await?;
 
         let items_obj = &data["node"]["items"];
+        if !items_obj["nodes"].is_array() || !items_obj["pageInfo"]["hasNextPage"].is_boolean() {
+            return Err(AppError::GraphQL("Incomplete project page".into()));
+        }
         let has_next_page = items_obj["pageInfo"]["hasNextPage"]
             .as_bool()
             .unwrap_or(false);
@@ -361,8 +371,8 @@ impl GitHubClient {
                 if let Some(since) = updated_since {
                     let content_updated = item["content"]["updatedAt"].as_str().unwrap_or_default();
                     if !item_updated_at.is_empty()
-                        && item_updated_at <= since
-                        && content_updated <= since
+                        && item_updated_at < since
+                        && content_updated < since
                     {
                         continue;
                     }
@@ -432,11 +442,7 @@ impl GitHubClient {
 
                 let linked_prs = content["closedByPullRequestsReferences"]["nodes"]
                     .as_array()
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(parse_linked_pr)
-                            .collect()
-                    })
+                    .map(|arr| arr.iter().filter_map(parse_linked_pr).collect())
                     .unwrap_or_default();
 
                 let updated_at = content["updatedAt"]
@@ -489,9 +495,7 @@ impl GitHubClient {
                     updated_at,
                     is_pinned: false,
                     is_hidden: false,
-                    comments_count: content["comments"]["totalCount"]
-                        .as_u64()
-                        .unwrap_or(0) as u32,
+                    comments_count: content["comments"]["totalCount"].as_u64().unwrap_or(0) as u32,
                     new_comments_count: 0,
                     has_new_comments: false,
                 });
@@ -656,11 +660,7 @@ impl GitHubClient {
 
         let linked_prs = issue_node["closedByPullRequestsReferences"]["nodes"]
             .as_array()
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(parse_linked_pr)
-                    .collect()
-            })
+            .map(|arr| arr.iter().filter_map(parse_linked_pr).collect())
             .unwrap_or_default();
 
         Ok((sub_issues, linked_prs))
@@ -741,7 +741,12 @@ impl GitHubClient {
         Ok(results)
     }
 
-    async fn enrich_chunk(&self, token: &str, query: &str, chunk: &[String]) -> AppResult<Vec<IssueEnrichment>> {
+    async fn enrich_chunk(
+        &self,
+        token: &str,
+        query: &str,
+        chunk: &[String],
+    ) -> AppResult<Vec<IssueEnrichment>> {
         let mut results = Vec::new();
         if !chunk.is_empty() {
             let data: Value = self
@@ -759,11 +764,7 @@ impl GitHubClient {
                     };
                     let linked_prs = node["closedByPullRequestsReferences"]["nodes"]
                         .as_array()
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(parse_linked_pr)
-                                .collect()
-                        })
+                        .map(|arr| arr.iter().filter_map(parse_linked_pr).collect())
                         .unwrap_or_default();
                     let recent_comments = node["comments"]["nodes"]
                         .as_array()
@@ -853,10 +854,7 @@ fn parse_project_summary(node: &Value, owner: &str) -> Option<ProjectV2Summary> 
     let id = node["id"].as_str()?.to_string();
     let number = node["number"].as_i64()?;
     let title = node["title"].as_str()?.to_string();
-    let status_field_id = node["field"]["id"]
-        .as_str()
-        .unwrap_or_default()
-        .to_string();
+    let status_field_id = node["field"]["id"].as_str().unwrap_or_default().to_string();
 
     Some(ProjectV2Summary {
         id,
@@ -876,19 +874,27 @@ fn parse_linked_pr(pr: &Value) -> Option<LinkedPr> {
         title: pr["title"].as_str()?.to_owned(),
         html_url: pr["url"].as_str()?.to_owned(),
         state: if draft { "DRAFT" } else { state }.to_owned(),
-        repo_full_name: pr["repository"]["nameWithOwner"].as_str().map(str::to_owned),
+        repo_full_name: pr["repository"]["nameWithOwner"]
+            .as_str()
+            .map(str::to_owned),
         head_sha: pr["headRefOid"].as_str().map(str::to_owned),
         mergeable: pr["mergeable"].as_str().map(str::to_owned),
         merge_state_status: pr["mergeStateStatus"].as_str().map(str::to_owned),
         review_decision: pr["reviewDecision"].as_str().map(str::to_owned),
-        checks_state: pr.pointer("/commits/nodes/0/commit/statusCheckRollup/state").and_then(Value::as_str).map(str::to_owned),
+        checks_state: pr
+            .pointer("/commits/nodes/0/commit/statusCheckRollup/state")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
     })
 }
 
 #[test]
 fn linked_pr_cache_and_draft() {
     let legacy = json!({"number":1,"title":"Test","htmlUrl":"url","state":"OPEN"});
-    assert!(serde_json::from_value::<LinkedPr>(legacy).unwrap().head_sha.is_none());
+    assert!(serde_json::from_value::<LinkedPr>(legacy)
+        .unwrap()
+        .head_sha
+        .is_none());
     let draft = json!({"number":1,"title":"Test","url":"url","state":"OPEN","isDraft":true});
     assert_eq!(parse_linked_pr(&draft).unwrap().state, "DRAFT");
 }

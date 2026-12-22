@@ -1,7 +1,6 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use chrono::Utc;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, LOCATION};
 use reqwest::StatusCode;
 use serde::Deserialize;
@@ -381,11 +380,14 @@ impl GitHubClient {
         full_name: &str,
         etag: Option<&str>,
     ) -> AppResult<ConditionalResponse<OpenIssuePageSet>> {
+        validate_repo_full_name(full_name)?;
         const MAX_ISSUE_PAGES: usize = 10;
         let base = format!(
             "{GITHUB_API_BASE}/repos/{full_name}/issues?state=open&sort=updated&direction=desc&per_page=100"
         );
-        let (first, last) = self.get_page::<Vec<RestIssue>>(token, &format!("{base}&page=1"), etag).await?;
+        let (first, last) = self
+            .get_page::<Vec<RestIssue>>(token, &format!("{base}&page=1"), etag)
+            .await?;
         let ConditionalResponse::Modified { mut data, etag } = first else {
             return Ok(ConditionalResponse::NotModified);
         };
@@ -394,10 +396,14 @@ impl GitHubClient {
         let fetch = |page: usize| {
             let url = format!("{base}&page={page}");
             async move {
-                let response = self.get_conditional_json::<Vec<RestIssue>>(token, &url, None).await?;
+                let response = self
+                    .get_conditional_json::<Vec<RestIssue>>(token, &url, None)
+                    .await?;
                 match response {
                     ConditionalResponse::Modified { data, .. } => Ok(data),
-                    ConditionalResponse::NotModified => Err(AppError::Sync("Missing issue page".into())),
+                    ConditionalResponse::NotModified => {
+                        Err(AppError::Sync("Missing issue page".into()))
+                    }
                 }
             }
         };
@@ -421,7 +427,10 @@ impl GitHubClient {
         let complete = !full || last.is_some_and(|n| n < page);
         data.retain(|item| item.pull_request.is_none());
         Ok(ConditionalResponse::Modified {
-            data: OpenIssuePageSet { issues: data, complete },
+            data: OpenIssuePageSet {
+                issues: data,
+                complete,
+            },
             etag,
         })
     }
@@ -434,6 +443,7 @@ impl GitHubClient {
         full_name: &str,
         per_page: u32,
     ) -> AppResult<Vec<RestIssue>> {
+        validate_repo_full_name(full_name)?;
         let count = per_page.clamp(1, 100);
         let url = format!(
             "{GITHUB_API_BASE}/repos/{full_name}/issues?state=closed&sort=updated&direction=desc&per_page={count}"
@@ -474,7 +484,10 @@ impl GitHubClient {
                 "{GITHUB_API_BASE}/search/issues?q=is:issue+is:open+mentions:{trimmed}&per_page=100&page={page}"
             );
             let tag = if page == 1 { etag } else { None };
-            let parsed = match self.get_conditional_json::<RestSearchIssuesResponse>(token, &url, tag).await? {
+            let parsed = match self
+                .get_conditional_json::<RestSearchIssuesResponse>(token, &url, tag)
+                .await?
+            {
                 ConditionalResponse::NotModified => return Ok(ConditionalResponse::NotModified),
                 ConditionalResponse::Modified { data, etag } => {
                     // A first-page validator cannot represent subsequent pages.
@@ -494,11 +507,19 @@ impl GitHubClient {
                 break;
             }
         }
-        Ok(ConditionalResponse::Modified { data: ids, etag: next_tag })
+        Ok(ConditionalResponse::Modified {
+            data: ids,
+            etag: next_tag,
+        })
     }
 
     pub async fn change_pull_request(
-        &self, token: &str, repo: &str, number: i64, action: &str, sha: &str,
+        &self,
+        token: &str,
+        repo: &str,
+        number: i64,
+        action: &str,
+        sha: &str,
     ) -> AppResult<String> {
         validate_repo_full_name(repo)?;
         let url = format!("{GITHUB_API_BASE}/repos/{repo}/pulls/{number}");
@@ -506,14 +527,18 @@ impl GitHubClient {
             "close" | "reopen" => self.http().patch(&url).json(&json!({
                 "state": if action == "close" { "closed" } else { "open" }
             })),
-            "merge" | "rebase" | "squash" if !sha.is_empty() =>
+            "merge" | "rebase" | "squash" if !sha.is_empty() => {
                 self.http().put(format!("{url}/merge")).json(&json!({
                     "merge_method": action, "sha": sha
-                })),
+                }))
+            }
             _ => return Err(AppError::InvalidInput("Invalid pull request action".into())),
         };
-        let response = request.header(AUTHORIZATION, Self::auth_header(token)?)
-            .header(ACCEPT, "application/vnd.github+json").send().await?;
+        let response = request
+            .header(AUTHORIZATION, Self::auth_header(token)?)
+            .header(ACCEPT, "application/vnd.github+json")
+            .send()
+            .await?;
         let data: serde_json::Value = self.parse_json_response(response).await?;
         match action {
             "close" => Ok("CLOSED".into()),
@@ -532,13 +557,19 @@ impl GitHubClient {
         token: &str,
         full_name: &str,
     ) -> AppResult<Vec<UserRef>> {
+        validate_repo_full_name(full_name)?;
         let mut users = Vec::new();
         for page in 1..=100 {
-            let url = format!("{GITHUB_API_BASE}/repos/{full_name}/collaborators?per_page=100&page={page}");
-            let resp = self.http().get(url)
+            let url = format!(
+                "{GITHUB_API_BASE}/repos/{full_name}/collaborators?per_page=100&page={page}"
+            );
+            let resp = self
+                .http()
+                .get(url)
                 .header(AUTHORIZATION, Self::auth_header(token)?)
                 .header(ACCEPT, "application/vnd.github+json")
-                .send().await?;
+                .send()
+                .await?;
             let batch: Vec<RestUser> = self.parse_json_response(resp).await?;
             let done = batch.len() < 100;
             users.extend(batch.into_iter().map(|u| UserRef {
@@ -559,17 +590,26 @@ impl GitHubClient {
         full_name: &str,
         number: i64,
     ) -> AppResult<Vec<IssueComment>> {
-        let url = format!("{GITHUB_API_BASE}/repos/{full_name}/issues/{number}/comments?per_page=100");
-        let resp = self
-            .http()
-            .get(&url)
-            .header(AUTHORIZATION, Self::auth_header(token)?)
-            .header(ACCEPT, "application/vnd.github+json")
-            .send()
-            .await?;
+        validate_repo_full_name(full_name)?;
+        let mut comments = Vec::new();
+        for page in 1..=1000 {
+            let url =format!("{GITHUB_API_BASE}/repos/{full_name}/issues/{number}/comments?per_page=100&page={page}");
+            let resp = self
+                .http()
+                .get(&url)
+                .header(AUTHORIZATION, Self::auth_header(token)?)
+                .header(ACCEPT, "application/vnd.github+json")
+                .send()
+                .await?;
 
-        let raw: Vec<RestComment> = self.parse_json_response(resp).await?;
-        Ok(raw.into_iter().map(Into::into).collect())
+            let raw: Vec<RestComment> = self.parse_json_response(resp).await?;
+            let done = raw.len() < 100;
+            comments.extend(raw.into_iter().map(IssueComment::from));
+            if done {
+                return Ok(comments);
+            }
+        }
+        Err(AppError::Sync("Too many comment pages".into()))
     }
 
     /// Creates a new GitHub Issue via REST API.
@@ -582,6 +622,7 @@ impl GitHubClient {
         labels: &[String],
         assignees: &[String],
     ) -> AppResult<RestIssue> {
+        validate_repo_full_name(full_name)?;
         let url = format!("{GITHUB_API_BASE}/repos/{full_name}/issues");
         let payload = json!({
             "title": title,
@@ -610,6 +651,7 @@ impl GitHubClient {
         number: i64,
         patch: &IssuePatch,
     ) -> AppResult<RestIssue> {
+        validate_repo_full_name(full_name)?;
         let url = format!("{GITHUB_API_BASE}/repos/{full_name}/issues/{number}");
         let mut body = serde_json::Map::new();
 
@@ -653,6 +695,7 @@ impl GitHubClient {
         number: i64,
         labels: &[String],
     ) -> AppResult<Vec<IssueLabel>> {
+        validate_repo_full_name(full_name)?;
         let url = format!("{GITHUB_API_BASE}/repos/{full_name}/issues/{number}/labels");
         let resp = self
             .http()
@@ -680,6 +723,7 @@ impl GitHubClient {
         token: &str,
         full_name: &str,
     ) -> AppResult<Vec<IssueLabel>> {
+        validate_repo_full_name(full_name)?;
         let mut labels = Vec::new();
         for page in 1..=10 {
             let url =
@@ -715,6 +759,7 @@ impl GitHubClient {
         color: &str,
         description: Option<&str>,
     ) -> AppResult<IssueLabel> {
+        validate_repo_full_name(full_name)?;
         let url = format!("{GITHUB_API_BASE}/repos/{full_name}/labels");
         let mut payload = json!({ "name": name, "color": color });
         if let Some(desc) = description.filter(|d| !d.trim().is_empty()) {
@@ -746,11 +791,17 @@ impl GitHubClient {
         number: i64,
         label_name: &str,
     ) -> AppResult<()> {
-        let encoded = label_name.replace(' ', "%20").replace(':', "%3A");
-        let url = format!("{GITHUB_API_BASE}/repos/{full_name}/issues/{number}/labels/{encoded}");
+        validate_repo_full_name(full_name)?;
+        let mut url = reqwest::Url::parse(&format!(
+            "{GITHUB_API_BASE}/repos/{full_name}/issues/{number}/labels"
+        ))
+        .map_err(|e| AppError::InvalidInput(e.to_string()))?;
+        url.path_segments_mut()
+            .map_err(|_| AppError::InvalidInput("Invalid label URL".into()))?
+            .push(label_name);
         let resp = self
             .http()
-            .delete(&url)
+            .delete(url)
             .header(AUTHORIZATION, Self::auth_header(token)?)
             .header(ACCEPT, "application/vnd.github+json")
             .send()
@@ -765,41 +816,32 @@ impl GitHubClient {
         Ok(())
     }
 
-    /// Atomically replaces all labels on an issue, swapping any `status:*` label for `target_status_label`.
+    /// Preserves collaborator labels while swapping any `status:*` label for `target_status_label`.
     pub async fn swap_status_label(
         &self,
         token: &str,
         full_name: &str,
         number: i64,
-        existing_labels: &[String],
+        _existing_labels: &[String],
         target_status_label: &str,
     ) -> AppResult<Vec<IssueLabel>> {
-        let mut next_labels: Vec<String> = existing_labels
-            .iter()
-            .filter(|l| !l.to_lowercase().starts_with("status:"))
-            .cloned()
-            .collect();
-        next_labels.push(target_status_label.to_string());
-
-        let url = format!("{GITHUB_API_BASE}/repos/{full_name}/issues/{number}/labels");
-        let resp = self
-            .http()
-            .put(&url)
-            .header(AUTHORIZATION, Self::auth_header(token)?)
-            .header(ACCEPT, "application/vnd.github+json")
-            .json(&json!({ "labels": next_labels }))
-            .send()
+        validate_repo_full_name(full_name)?;
+        let mut labels = self
+            .add_issue_labels(token, full_name, number, &[target_status_label.to_owned()])
             .await?;
-
-        let raw: Vec<RestLabel> = self.parse_json_response(resp).await?;
-        Ok(raw
-            .into_iter()
-            .map(|l| IssueLabel {
-                name: l.name,
-                color: l.color,
-                description: l.description,
-            })
-            .collect())
+        for label in &labels {
+            if label.name.to_ascii_lowercase().starts_with("status:")
+                && !label.name.eq_ignore_ascii_case(target_status_label)
+            {
+                self.remove_issue_label(token, full_name, number, &label.name)
+                    .await?;
+            }
+        }
+        labels.retain(|l| {
+            !l.name.to_ascii_lowercase().starts_with("status:")
+                || l.name.eq_ignore_ascii_case(target_status_label)
+        });
+        Ok(labels)
     }
 
     /// Posts a new comment on an issue (`POST /repos/{full_name}/issues/{number}/comments`).
@@ -810,6 +852,7 @@ impl GitHubClient {
         number: i64,
         body: &str,
     ) -> AppResult<IssueComment> {
+        validate_repo_full_name(full_name)?;
         let url = format!("{GITHUB_API_BASE}/repos/{full_name}/issues/{number}/comments");
         let resp = self
             .http()
@@ -869,11 +912,10 @@ impl GitHubClient {
                         message: "Redirect response missing Location header".to_string(),
                     })?;
 
-                let next_url = if loc.starts_with('/') {
-                    format!("https://{host}{loc}")
-                } else {
-                    loc.to_string()
-                };
+                let next_url = reqwest::Url::parse(&current_url)
+                    .and_then(|base| base.join(loc))
+                    .map_err(|_| AppError::InvalidInput("Invalid image redirect".into()))?
+                    .to_string();
                 // Re-validate every redirect target against the strict allowlist.
                 validate_github_image_url(&next_url)?;
                 current_url = next_url;
@@ -897,12 +939,17 @@ impl GitHubClient {
 
         if need_contents_fallback {
             if let (Some(tok), Some((owner, repo, branch, path))) = (token, initial_blob_parts) {
-                let api_url = format!(
-                    "{GITHUB_API_BASE}/repos/{owner}/{repo}/contents/{path}?ref={branch}"
-                );
+                let mut api_url = reqwest::Url::parse(GITHUB_API_BASE)
+                    .map_err(|e| AppError::InvalidInput(e.to_string()))?;
+                api_url
+                    .path_segments_mut()
+                    .map_err(|_| AppError::InvalidInput("Invalid base URL".into()))?
+                    .extend(["repos", &owner, &repo, "contents"])
+                    .extend(path.split('/'));
+                api_url.query_pairs_mut().append_pair("ref", &branch);
                 let api_resp = self
-                    .http()
-                    .get(&api_url)
+                    .no_redirect_http()
+                    .get(api_url)
                     .header(AUTHORIZATION, Self::auth_header(tok)?)
                     .header(ACCEPT, "application/vnd.github.raw+json")
                     .send()
@@ -916,7 +963,10 @@ impl GitHubClient {
         if !resp.status().is_success() {
             return Err(AppError::GitHubApi {
                 status: resp.status().as_u16(),
-                message: format!("Failed to fetch GitHub image (HTTP {})", resp.status().as_u16()),
+                message: format!(
+                    "Failed to fetch GitHub image (HTTP {})",
+                    resp.status().as_u16()
+                ),
             });
         }
 
@@ -1089,9 +1139,17 @@ impl GitHubClient {
         let safe_name = sanitize_image_filename(filename)?;
         let clean_b64 = clean_and_validate_base64_image(data_base64, MAX_UPLOAD_BYTES)?;
 
+        use base64::Engine;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&clean_b64)
+            .map_err(|_| AppError::InvalidInput("Invalid base64 image".into()))?;
+        if bytes.len() > MAX_UPLOAD_BYTES || detect_image_mime(None, &bytes).is_none() {
+            return Err(AppError::InvalidInput("Unsupported image data".into()));
+        }
+
         self.ensure_assets_orphan_branch(token, &clean_repo).await?;
 
-        let ts_ms = Utc::now().timestamp_millis();
+        let ts_ms = uuid::Uuid::new_v4();
         let file_path = format!("images/{ts_ms}-{safe_name}");
         let put_url = format!("{GITHUB_API_BASE}/repos/{clean_repo}/contents/{file_path}");
 
@@ -1152,17 +1210,18 @@ fn is_github_s3_asset_host(host: &str) -> bool {
 /// Explicitly returns `false` for S3 signed asset hosts and `*.githubassets.com` to prevent token leaks.
 pub fn is_github_auth_host(host: &str) -> bool {
     let lower = host.to_ascii_lowercase();
-    lower == "github.com" || is_valid_subdomain_of(&lower, ".githubusercontent.com")
+    matches!(
+        lower.as_str(),
+        "github.com" | "raw.githubusercontent.com" | "private-user-images.githubusercontent.com"
+    )
 }
 
 fn extract_allowed_https_host(url: &str) -> AppResult<String> {
-    let rest = url.strip_prefix("https://").ok_or_else(|| {
-        AppError::InvalidInput("GitHub image URL must use https://".to_string())
-    })?;
+    let rest = url
+        .strip_prefix("https://")
+        .ok_or_else(|| AppError::InvalidInput("GitHub image URL must use https://".to_string()))?;
 
-    let authority_end = rest
-        .find(|c| matches!(c, '/' | '?' | '#'))
-        .unwrap_or(rest.len());
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..authority_end];
     if authority.is_empty() || authority.contains('@') {
         return Err(AppError::InvalidInput(
@@ -1228,8 +1287,26 @@ fn parse_github_blob_url(url: &str) -> Option<(String, String, String, String)> 
     let owner = parts.next()?.to_string();
     let repo = parts.next()?.to_string();
     let blob = parts.next()?;
-    let branch = parts.next()?.to_string();
-    let file_path = parts.next()?.to_string();
+    validate_repo_full_name(&format!("{owner}/{repo}")).ok()?;
+    let decode = |part: &str| -> Option<String> {
+        let text = percent_encoding::percent_decode_str(part)
+            .decode_utf8()
+            .ok()?;
+        if matches!(text.as_ref(), "" | "." | "..")
+            || text.contains(['/', '\\'])
+            || text.chars().any(char::is_control)
+        {
+            return None;
+        }
+        Some(text.into_owned())
+    };
+    let branch = decode(parts.next()?)?;
+    let file_path = parts
+        .next()?
+        .split('/')
+        .map(decode)
+        .collect::<Option<Vec<_>>>()?
+        .join("/");
     if blob == "blob"
         && !owner.is_empty()
         && !repo.is_empty()
@@ -1256,7 +1333,7 @@ pub fn validate_repo_full_name(raw: &str) -> AppResult<(&str, &str)> {
             && s.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
     };
-    if !valid_part(owner) || !valid_part(repo) || repo.contains('/') {
+    if trimmed != raw || !valid_part(owner) || !valid_part(repo) || repo.contains('/') {
         return Err(AppError::InvalidInput(format!(
             "Invalid repository full name: '{trimmed}'"
         )));
@@ -1335,10 +1412,8 @@ pub fn clean_and_validate_base64_image(raw: &str, max_bytes: usize) -> AppResult
             "Image base64 payload cannot be empty".to_string(),
         ));
     }
-    if clean.len() % 4 != 0 {
-        return Err(AppError::InvalidInput(
-            "Invalid base64 length".to_string(),
-        ));
+    if !clean.len().is_multiple_of(4) {
+        return Err(AppError::InvalidInput("Invalid base64 length".to_string()));
     }
 
     let bytes = clean.as_bytes();
@@ -1378,7 +1453,12 @@ pub fn clean_and_validate_base64_image(raw: &str, max_bytes: usize) -> AppResult
 /// Detects a safe raster image MIME type from `Content-Type` header or magic bytes.
 pub fn detect_image_mime(content_type: Option<&str>, bytes: &[u8]) -> Option<String> {
     if let Some(ct) = content_type {
-        let base = ct.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+        let base = ct
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
         if matches!(
             base.as_str(),
             "image/png" | "image/jpeg" | "image/jpg" | "image/gif" | "image/webp" | "image/avif"
@@ -1390,10 +1470,7 @@ pub fn detect_image_mime(content_type: Option<&str>, bytes: &[u8]) -> Option<Str
             });
         }
         // Only allow magic-byte sniffing when header is generic octet-stream or binary.
-        if !base.is_empty()
-            && base != "application/octet-stream"
-            && base != "binary/octet-stream"
-        {
+        if !base.is_empty() && base != "application/octet-stream" && base != "binary/octet-stream" {
             return None;
         }
     }
@@ -1437,6 +1514,11 @@ pub fn encode_base64(input: &[u8]) -> String {
     out
 }
 
+pub struct OpenIssuePageSet {
+    pub issues: Vec<RestIssue>,
+    pub complete: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1456,8 +1538,16 @@ mod tests {
         for chunk in encoded.as_bytes().chunks(4) {
             let a = val(chunk[0]) as u32;
             let b = val(chunk[1]) as u32;
-            let c = if chunk[2] == b'=' { 0 } else { val(chunk[2]) as u32 };
-            let d = if chunk[3] == b'=' { 0 } else { val(chunk[3]) as u32 };
+            let c = if chunk[2] == b'=' {
+                0
+            } else {
+                val(chunk[2]) as u32
+            };
+            let d = if chunk[3] == b'=' {
+                0
+            } else {
+                val(chunk[3]) as u32
+            };
             let n = (a << 18) | (b << 12) | (c << 6) | d;
             out.push(((n >> 16) & 0xFF) as u8);
             if chunk[2] != b'=' {
@@ -1493,9 +1583,15 @@ mod tests {
 
         // Verify Authorization header is ONLY permitted on GitHub hosts, never S3 or githubassets.
         assert!(is_github_auth_host("github.com"));
-        assert!(is_github_auth_host("private-user-images.githubusercontent.com"));
+        assert!(!is_github_auth_host("camo.githubusercontent.com"));
+        assert!(parse_github_blob_url("https://github.com/a/b/blob/main/%2e%2e/test").is_none());
+        assert!(is_github_auth_host(
+            "private-user-images.githubusercontent.com"
+        ));
         assert!(is_github_auth_host("raw.githubusercontent.com"));
-        assert!(!is_github_auth_host("github-production-user-asset-6210df.s3.amazonaws.com"));
+        assert!(!is_github_auth_host(
+            "github-production-user-asset-6210df.s3.amazonaws.com"
+        ));
         assert!(!is_github_auth_host("github.githubassets.com"));
         assert!(!is_github_auth_host("evil.com"));
 
@@ -1666,15 +1762,13 @@ mod tests {
             detect_image_mime(None, b"RIFF1234WEBPdata").as_deref(),
             Some("image/webp")
         );
-        assert_eq!(detect_image_mime(Some("text/html"), b"<html>login</html>"), None);
+        assert_eq!(
+            detect_image_mime(Some("text/html"), b"<html>login</html>"),
+            None
+        );
         assert_eq!(
             detect_image_mime(Some("image/svg+xml"), b"<svg><script/></svg>"),
             None
         );
     }
-}
-
-pub struct OpenIssuePageSet {
-    pub issues: Vec<RestIssue>,
-    pub complete: bool,
 }

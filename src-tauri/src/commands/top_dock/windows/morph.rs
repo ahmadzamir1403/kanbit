@@ -34,19 +34,25 @@ unsafe extern "system" fn backdrop(
     _: usize,
     _: usize,
 ) -> LRESULT {
-    if msg == WM_ERASEBKGND {
-        return 1;
+    if msg == WM_NCDESTROY {
+        RemoveWindowSubclass(hwnd, Some(backdrop), TIMER);
     }
-    if msg == WM_PAINT {
-        let mut paint = PAINTSTRUCT::default();
-        let dc = BeginPaint(hwnd, &mut paint);
-        let brush = CreateSolidBrush(0x301b15);
-        FillRect(dc, &paint.rcPaint, brush);
-        DeleteObject(brush);
-        EndPaint(hwnd, &paint);
-        return 0;
-    }
-    DefSubclassProc(hwnd, msg, w, l)
+    std::panic::catch_unwind(|| {
+        if msg == WM_ERASEBKGND {
+            return 1;
+        }
+        if msg == WM_PAINT {
+            let mut paint = PAINTSTRUCT::default();
+            let dc = BeginPaint(hwnd, &mut paint);
+            let brush = CreateSolidBrush(0x301b15);
+            FillRect(dc, &paint.rcPaint, brush);
+            DeleteObject(brush);
+            EndPaint(hwnd, &paint);
+            return 0;
+        }
+        DefSubclassProc(hwnd, msg, w, l)
+    })
+    .unwrap_or_else(|_| DefSubclassProc(hwnd, msg, w, l))
 }
 
 impl Morph {
@@ -56,7 +62,7 @@ impl Morph {
             y: from.top.min(to.top),
         };
         let host = CreateWindowExW(
-            WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+            WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
             windows_sys::core::w!("STATIC"),
             std::ptr::null(),
             WS_POPUP | 4, // SS_BLACKRECT

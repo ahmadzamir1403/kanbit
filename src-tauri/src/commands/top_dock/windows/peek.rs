@@ -3,6 +3,7 @@ use super::*;
 use windows_sys::{core::w, Win32::UI::HiDpi::GetDpiForWindow};
 mod render;
 use render::Surface;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture};
 
 const HOVER_SECONDS: f64 = 0.28;
 const EXIT_GRACE_SECONDS: f64 = 0.045;
@@ -11,7 +12,8 @@ const EXIT_GRACE_SECONDS: f64 = 0.045;
 pub(super) struct Peek {
     window: HWND,
     surface: Option<Surface>,
-    summary: Option<Summary>,
+    summary: Option<Arc<Summary>>,
+    origin: (i32, i32),
     minute: i64,
     last: f64,
     progress: f64,
@@ -40,18 +42,34 @@ unsafe extern "system" fn handler(
     _: usize,
     main: usize,
 ) -> LRESULT {
-    match msg {
+    if msg == WM_NCDESTROY {
+        RemoveWindowSubclass(hwnd, Some(handler), TIMER);
+    }
+    std::panic::catch_unwind(|| match msg {
         WM_NCHITTEST => HTCLIENT as LRESULT,
         WM_SETCURSOR => {
             SetCursor(LoadCursorW(null_mut(), IDC_HAND));
             1
         }
-        WM_LBUTTONUP => {
+        WM_LBUTTONDOWN => {
+            SetCapture(hwnd);
+            0
+        }
+        WM_LBUTTONUP if GetCapture() == hwnd => {
+            ReleaseCapture();
+            let mut bounds = RECT::default();
+            GetClientRect(hwnd, &mut bounds);
+            if !(0..bounds.right).contains(&(l as i16 as i32))
+                || !(0..bounds.bottom).contains(&((l >> 16) as i16 as i32))
+            {
+                return 0;
+            }
             PostMessageW(main as HWND, RESTORE, 0, l);
             0
         }
         _ => DefSubclassProc(hwnd, msg, w, l),
-    }
+    })
+    .unwrap_or_else(|_| DefSubclassProc(hwnd, msg, w, l))
 }
 
 const MAX_HEIGHT: i32 = 288;
@@ -68,8 +86,8 @@ fn dimensions(scale: f64, progress: f64, rows: usize) -> (i32, i32) {
 impl Peek {
     pub(super) fn issue_at(&self, l: LPARAM) -> Option<String> {
         let scale = self.surface.as_ref()?.scale;
-        let x = (l as u16 as f64 / scale) as i32;
-        let y = ((l >> 16) as u16 as f64 / scale) as i32;
+        let x = (l as i16 as f64 / scale) as i32;
+        let y = ((l >> 16) as i16 as f64 / scale) as i32;
         if self.progress < 0.82 || !(16..464).contains(&x) || y < 88 || (y - 88) % 64 >= 56 {
             return None;
         }
@@ -81,7 +99,12 @@ impl Peek {
     }
 
     pub(super) unsafe fn bounds(&self, main: HWND, screen: RECT) -> RECT {
-        let scale = (GetDpiForWindow(main) as f64 / 96.)
+        let scale = (GetDpiForWindow(if self.window.is_null() || self.frame.is_none() {
+            main
+        } else {
+            self.window
+        }) as f64
+            / 96.)
             .clamp(1., 5.)
             .min((screen.right - screen.left) as f64 / 480.);
         let (width, height) = self
@@ -153,12 +176,17 @@ impl Peek {
         screen: RECT,
         elapsed: f64,
         p: POINT,
-        summary: Summary,
+        summary: impl Into<Arc<Summary>>,
     ) -> bool {
         if self.window.is_null() && !self.create(main) {
             return false;
         }
-        let scale = (GetDpiForWindow(main) as f64 / 96.)
+        let scale = (GetDpiForWindow(if self.window.is_null() || self.frame.is_none() {
+            main
+        } else {
+            self.window
+        }) as f64
+            / 96.)
             .clamp(1., 5.)
             .min((screen.right - screen.left) as f64 / 480.);
         if self.surface.as_ref().is_none_or(|s| s.scale != scale) {
@@ -170,14 +198,17 @@ impl Peek {
         };
         let now = chrono::Utc::now().timestamp_millis();
         let minute = now / 60000;
+        let summary = summary.into();
         let rows = summary.rows.len();
-        let dirty = self.summary.as_ref() != Some(&summary) || self.minute != minute;
+        let moved = self.origin != (screen.left, screen.top);
+        self.origin = (screen.left, screen.top);
+        let dirty = moved || self.summary.as_ref() != Some(&summary) || self.minute != minute;
         if dirty {
             if let Some(old) = &self.summary {
                 if old.account != summary.account || summary.new_count == 0 {
                     self.alert_remaining = 0.;
                     self.glow_until = 0.;
-                } else if self.frame.is_some() && old.sequence != summary.sequence {
+                } else if old.sequence != summary.sequence {
                     self.alert_remaining = 5.;
                     self.glow_until = elapsed + 0.75;
                 }
@@ -226,7 +257,15 @@ impl Peek {
         if dirty || self.frame != Some(frame) {
             surface.present(self.window, screen, width, height, reveal, glow);
             if self.frame.is_none() {
-                ShowWindow(self.window, SW_SHOWNOACTIVATE);
+                SetWindowPos(
+                    self.window,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                );
             }
             self.frame = Some(frame);
         }
@@ -322,6 +361,7 @@ impl Peek {
             SendMessageW(self.window, WM_NCHITTEST, 0, 0),
             HTCLIENT as LRESULT
         );
+        SendMessageW(self.window, WM_LBUTTONDOWN, 0, 0);
         SendMessageW(self.window, WM_LBUTTONUP, 0, 0);
     }
 }

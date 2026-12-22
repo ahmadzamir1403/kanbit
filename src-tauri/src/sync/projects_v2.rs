@@ -51,21 +51,21 @@ impl StatusBackend for ProjectsV2Backend {
         Ok(columns)
     }
 
-    async fn fetch_items(&self, cursor: Option<&str>, _app: Option<&tauri::AppHandle>) -> Result<SyncBatch, SyncError> {
+    async fn fetch_items(
+        &self,
+        cursor: Option<&str>,
+        _app: Option<&tauri::AppHandle>,
+    ) -> Result<SyncBatch, SyncError> {
         let mut all_repos = Vec::new();
         let mut all_issues = Vec::new();
         let mut page_after: Option<String> = None;
         let mut max_updated_at: Option<String> = cursor.map(ToOwned::to_owned);
 
+        let mut visited = std::collections::HashSet::new();
         loop {
             let page = self
                 .github
-                .fetch_project_items(
-                    &self.token,
-                    &self.project_id,
-                    page_after.as_deref(),
-                    cursor,
-                )
+                .fetch_project_items(&self.token, &self.project_id, page_after.as_deref(), cursor)
                 .await?;
 
             all_repos.extend(page.repositories);
@@ -81,8 +81,14 @@ impl StatusBackend for ProjectsV2Backend {
                 }
             }
 
-            if !page.has_next_page || page.end_cursor.is_none() {
+            if !page.has_next_page {
                 break;
+            }
+            if page.end_cursor.is_none()
+                || visited.len() >= 1000
+                || !visited.insert(page.end_cursor.clone())
+            {
+                return Err(AppError::Sync("Invalid project pagination".into()));
             }
             page_after = page.end_cursor;
         }
@@ -115,7 +121,7 @@ impl StatusBackend for ProjectsV2Backend {
             ))
         })?;
 
-        let (mut issue, project) = self.db.with_conn(|conn| {
+        let (issue, project) = self.db.with_conn(|conn| {
             let issue = queries::get_issue_by_id(conn, issue_id)?;
             let project = queries::get_project_by_id(conn, &self.project_id)?;
             Ok((issue, project))
@@ -139,10 +145,13 @@ impl StatusBackend for ProjectsV2Backend {
                     .github
                     .add_issue_to_project(&self.token, &self.project_id, &issue.id)
                     .await?;
-                issue.project_item_id = Some(created_item_id.clone());
-                let _ = self
-                    .db
-                    .with_conn(|conn| queries::upsert_issue(conn, &issue));
+                self.db.with_conn(|conn| {
+                    conn.execute(
+                        "UPDATE issues SET project_item_id=?1 WHERE id=?2",
+                        [&created_item_id, &issue.id],
+                    )?;
+                    Ok(())
+                })?;
                 created_item_id
             }
         };

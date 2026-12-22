@@ -10,7 +10,6 @@ import {
   saveAppearanceSettings,
   saveCustomBackgroundBlob,
 } from '../lib/appearance';
-import { MOCK_AUTH_STATE, createInitialMockSnapshot } from '../lib/mockData';
 import * as api from '../lib/tauri';
 import type {
   AuthState,
@@ -274,7 +273,15 @@ const initialFilterPresets = loadFilterPresets();
 const initialLayout = loadLayoutState();
 const initialPreferences = loadPreferences();
 
+let snapshotRequest = 0;
 let listenersAttached = false;
+const subscriptions: Promise<() => void>[] = [];
+export function disposeBoardListeners() {
+  listenersAttached = false;
+  for (const subscription of subscriptions.splice(0)) {
+    void subscription.then(stop => stop()).catch(console.error);
+  }
+}
 let hasLoadedClosedOnce = false;
 let toastSeq = 0;
 const toastTimers = new Map<string, number>();
@@ -316,6 +323,7 @@ export interface BoardStoreState {
   issueReads: IssueReads;
   markIssuesSeen: (issues: Issue[]) => void;
   snapshot: BoardSnapshot;
+  workspaceRevision: number;
   auth: AuthState;
   filter: BoardFilter;
   cardDisplayMode: CardDisplayMode;
@@ -430,10 +438,9 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
     const updated = markIssuesSeen(reads, issues);
     if (updated !== reads) set({ issueReads: updated });
   },
-  snapshot: createInitialMockSnapshot(),
-  auth: api.isTauriRuntime()
-    ? { authenticated: false, method: 'none', username: null, avatarUrl: null, scopes: [] }
-    : { ...MOCK_AUTH_STATE },
+  snapshot: api.initialSnapshot,
+  workspaceRevision: 0,
+  auth: api.initialAuth,
   filter: { ...DEFAULT_FILTER },
   cardDisplayMode: 'grouped',
   activeView: getInitialActiveView(),
@@ -483,7 +490,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
   init: async () => {
     if (!listenersAttached) {
       listenersAttached = true;
-      void api.onSyncStatus((status) => {
+      subscriptions.push(api.onSyncStatus((status) => {
         set((state) => ({
           snapshot: {
             ...state.snapshot,
@@ -494,8 +501,8 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
               ? { ...state.repoSyncProgress, active: false }
               : state.repoSyncProgress,
         }));
-      });
-      void api.onRepoSyncProgress((evt) => {
+      }));
+      subscriptions.push(api.onRepoSyncProgress((evt) => {
         set((state) => {
           if (evt.state === 'started') {
             return {
@@ -526,8 +533,8 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
             },
           };
         });
-      });
-      void api.onBoardUpdated(() => {
+      }));
+      subscriptions.push(api.onBoardUpdated(() => {
         if (boardRefreshInFlight) {
           boardRefreshQueued = true;
           return;
@@ -546,8 +553,8 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
           }
         };
         void drain();
-      });
-      void api.onOutboxFailed((evt) => {
+      }));
+      subscriptions.push(api.onOutboxFailed((evt) => {
         get().pushToast({
           kind: 'error',
           title: `Sync failed (${evt.actionType})`,
@@ -560,8 +567,8 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
           },
         });
         void get().refreshSnapshot();
-      });
-      void api.onOutboxCompleted((evt) => {
+      }));
+      subscriptions.push(api.onOutboxCompleted((evt) => {
         outboxBurstCount += 1;
         if (typeof window !== 'undefined') {
           if (outboxBurstResetTimer !== null) {
@@ -594,13 +601,14 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
           });
           outboxBurstToastIds.push(id);
         }
-      });
+      }));
     }
 
     try {
       // Display cached local SQLite issues immediately before any auth/network work.
+      const initialRequest = ++snapshotRequest;
       const cached = await api.getBoardSnapshot(get().filter);
-      set({ snapshot: cached });
+      if (initialRequest === snapshotRequest) set({ snapshot: cached });
       const [auth, savedBgUrl] = await Promise.all([
         api.authStatus(),
         loadCustomBackgroundUrl(),
@@ -623,7 +631,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
         : cached;
       set({
         auth,
-        snapshot,
+        ...(initialRequest === snapshotRequest ? { snapshot } : {}),
         appearance: nextAppearance,
         customBackgroundUrl: savedBgUrl,
       });
@@ -645,8 +653,10 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
 
   refreshSnapshot: async () => {
     try {
+      const request = ++snapshotRequest;
       const snapshot = await api.getBoardSnapshot(get().filter);
-      set({ snapshot });
+      if (request !== snapshotRequest) return;
+      set(state => ({ snapshot, workspaceRevision: state.workspaceRevision + 1 }));
       if (get().deviceCodePrompt !== null || snapshot.currentUser !== get().auth.username) {
         const wasAuthenticated = get().auth.authenticated;
         const auth = await api.authStatus();
@@ -814,8 +824,11 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
     };
     set({ filter: nextFilter });
     try {
+      const request = ++snapshotRequest;
+      if (patch.search !== undefined) await new Promise(resolve => setTimeout(resolve, 180));
+      if (request !== snapshotRequest) return;
       const snapshot = await api.getBoardSnapshot(nextFilter);
-      set({ snapshot });
+      if (request === snapshotRequest) set({ snapshot });
     } catch (err) {
       const message = extractErrorMessage(err, 'Unable to apply filter');
       get().pushToast({ kind: 'error', title: 'Filter error', message });
@@ -947,6 +960,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
   },
 
   hideIssue: async (issueId) => {
+    const wasSelected = get().selectedIssueId === issueId;
     const prevSnapshot = get().snapshot;
     const target =
       prevSnapshot.issues.find((i) => i.id === issueId) ??
@@ -977,7 +991,8 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
         durationMs: 3000,
       });
     } catch (err) {
-      set({ snapshot: prevSnapshot });
+      await get().refreshHiddenIssues();
+      if (wasSelected && !get().selectedIssueId) void get().selectIssue(issueId);
       const message = extractErrorMessage(err, 'Unable to hide issue');
       get().pushToast({ kind: 'error', title: 'Hide failed', message });
       await get().refreshSnapshot();
@@ -1008,7 +1023,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
         });
       }
     } catch (err) {
-      set({ hiddenIssues: prevHidden });
+      await get().refreshHiddenIssues();
       const message = extractErrorMessage(err, 'Unable to unhide issue');
       get().pushToast({ kind: 'error', title: 'Unhide failed', message });
       await get().refreshSnapshot();
@@ -1331,7 +1346,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
     try {
       await api.moveIssueColumn(issueId, targetColumnId);
     } catch (err) {
-      set({ snapshot: prevSnapshot, selectedIssueDetail: prevDetail });
+      await get().refreshSnapshot();
       const message = extractErrorMessage(err, 'GitHub rejected status move');
       get().pushToast({
         kind: 'error',
@@ -1370,7 +1385,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
     try {
       await api.pinIssue(issueId);
     } catch (err) {
-      set({ snapshot: prevSnapshot, selectedIssueDetail: prevDetail });
+      await get().refreshSnapshot();
       const message = extractErrorMessage(err, 'Unable to pin issue');
       get().pushToast({ kind: 'error', title: 'Pin failed', message });
     }
@@ -1401,7 +1416,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
     try {
       await api.unpinIssue(issueId);
     } catch (err) {
-      set({ snapshot: prevSnapshot, selectedIssueDetail: prevDetail });
+      await get().refreshSnapshot();
       const message = extractErrorMessage(err, 'Unable to unpin issue');
       get().pushToast({ kind: 'error', title: 'Unpin failed', message });
     }
@@ -1416,84 +1431,26 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
   },
 
   confirmCloseIssue: async (issueId, closingComment) => {
-    const prevSnapshot = get().snapshot;
-    const prevSelectedId = get().selectedIssueId;
-    const prevDetail = get().selectedIssueDetail;
-    const prevClosedIssues = get().closedIssues;
-    const targetIssue = prevSnapshot.issues.find((i) => i.id === issueId);
-
+    const issue = findWorkspaceIssue(get(), issueId);
     set({ pendingCloseIssueId: null });
-    if (!targetIssue) return;
-
-    const wasPinned =
-      targetIssue.isPinned || prevSnapshot.pinnedIssueIds.includes(issueId);
-    const includeClosed = Boolean(get().filter.includeClosed);
-    const nowIso = new Date().toISOString();
-    const closedCopy: Issue = {
-      ...targetIssue,
-      state: 'CLOSED',
-      isPinned: false,
-      updatedAt: nowIso,
-    };
-    const nextClosedIssues = [
-      closedCopy,
-      ...prevClosedIssues.filter((i) => i.id !== issueId),
-    ];
-
+    if (!issue) return;
     try {
-      if (closingComment && closingComment.trim().length > 0) {
-        await api.addIssueComment(issueId, closingComment.trim());
-      }
-
-      if (!includeClosed) {
-        const nextIssues = prevSnapshot.issues.filter((i) => i.id !== issueId);
-        const nextPinned = prevSnapshot.pinnedIssueIds.filter((id) => id !== issueId);
-        set({
-          snapshot: {
-            ...prevSnapshot,
-            issues: nextIssues,
-            pinnedIssueIds: nextPinned,
-          },
-          closedIssues: nextClosedIssues,
-          selectedIssueId: prevSelectedId === issueId ? null : prevSelectedId,
-          selectedIssueDetail: prevSelectedId === issueId ? null : prevDetail,
-        });
-      } else {
-        const nextIssues = prevSnapshot.issues.map((i) =>
-          i.id === issueId ? closedCopy : i,
-        );
-        const updatedTarget = nextIssues.find((i) => i.id === issueId);
-        set({
-          snapshot: {
-            ...prevSnapshot,
-            issues: nextIssues,
-          },
-          closedIssues: nextClosedIssues,
-          selectedIssueDetail:
-            prevDetail && prevDetail.issue.id === issueId && updatedTarget
-              ? { ...prevDetail, issue: updatedTarget }
-              : prevDetail,
-        });
-      }
-
+      if (closingComment?.trim()) await api.addIssueComment(issueId, closingComment.trim());
       await api.updateIssue(issueId, { state: 'CLOSED' });
-      if (wasPinned) {
-        try {
-          await api.unpinIssue(issueId);
-        } catch {
-          // Best-effort unpin after closing issue
-        }
+      if (issue.isPinned || get().snapshot.pinnedIssueIds.includes(issueId)) {
+        await api.unpinIssue(issueId).catch(console.error);
       }
+      set(state => ({
+        closedIssues: [{ ...issue, state: 'CLOSED' as const, isPinned: false, updatedAt: new Date().toISOString() },
+          ...state.closedIssues.filter(i => i.id !== issueId)],
+        ...(state.selectedIssueId === issueId && !state.filter.includeClosed
+          ? { selectedIssueId: null, selectedIssueDetail: null } : {}),
+      }));
+      if (issue.isHidden) await get().refreshHiddenIssues();
       await get().refreshSnapshot();
     } catch (err) {
-      set({
-        snapshot: prevSnapshot,
-        closedIssues: prevClosedIssues,
-        selectedIssueId: prevSelectedId,
-        selectedIssueDetail: prevDetail,
-      });
-      const message = extractErrorMessage(err, 'Unable to close issue');
-      get().pushToast({ kind: 'error', title: 'Close issue failed', message });
+      get().pushToast({ kind: 'error', title: 'Close issue failed', message: extractErrorMessage(err, 'Unable to close issue') });
+      await get().refreshSnapshot();
     }
   },
 
@@ -1565,7 +1522,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
       }
       return updated;
     } catch (err) {
-      set({ snapshot: prevSnapshot, selectedIssueDetail: prevDetail });
+      await get().refreshSnapshot();
       const message = extractErrorMessage(err, 'Unable to save issue changes');
       get().pushToast({ kind: 'error', title: 'Update failed', message });
       return null;
@@ -1654,7 +1611,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
         }`,
       });
     } catch (err) {
-      set({ snapshot: prevSnapshot });
+      await get().refreshSnapshot();
       const message = extractErrorMessage(err, 'Unable to save sync config');
       get().pushToast({ kind: 'error', title: 'Settings error', message });
     }
@@ -1721,6 +1678,15 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
   logoutAuth: async () => {
     try {
       await api.authLogout();
+      if (api.isTauriRuntime()) {
+        localStorage.removeItem(FILTER_PRESETS_STORAGE_KEY);
+        localStorage.removeItem(UI_FOLDERS_STORAGE_KEY);
+        for (const key of Object.keys(localStorage)) {
+          if (/^kanbit:(private-workflow|issue-reads|dock-activity):/.test(key)) localStorage.removeItem(key);
+        }
+        window.location.reload();
+        return;
+      }
       hasLoadedClosedOnce = false;
       set({
         auth: {
@@ -1820,3 +1786,9 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
     }));
   },
 }));
+
+export function findWorkspaceIssue(state: ReturnType<typeof useBoardStore.getState>, id: string) {
+  return state.snapshot.issues.find(i => i.id === id)
+    ?? state.hiddenIssues.find(i => i.id === id)
+    ?? (state.selectedIssueDetail?.issue.id === id ? state.selectedIssueDetail.issue : null);
+}

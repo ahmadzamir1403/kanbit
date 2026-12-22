@@ -2,18 +2,16 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::Utc;
+use tauri::Emitter;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tracing::warn;
-use tauri::Emitter;
 
 use crate::db::migrations::DEFAULT_LABEL_BOARD_ID;
 use crate::db::{queries, Database};
 use crate::error::SyncError;
 use crate::github::{ConditionalResponse, GitHubClient};
-use crate::models::{
-    BoardColumn, IssueDependencies, IssueLabel, RepoSyncProgressEvent,
-};
+use crate::models::{BoardColumn, IssueDependencies, IssueLabel, RepoSyncProgressEvent};
 use crate::sync::{StatusBackend, SyncBatch};
 
 /// Converts a Kanban column display name into a normalized `status:*` GitHub label.
@@ -51,10 +49,7 @@ pub fn target_status_label_for_column(column: &BoardColumn) -> String {
 
 /// Resolves which `BoardColumn` an issue belongs to based on its `status:*` labels.
 /// Falls back to the first column (typically `Todo`) if no matching status label is present.
-pub fn resolve_column_for_labels(
-    labels: &[IssueLabel],
-    columns: &[BoardColumn],
-) -> Option<String> {
+pub fn resolve_column_for_labels(labels: &[IssueLabel], columns: &[BoardColumn]) -> Option<String> {
     for label in labels {
         let lower = label.name.to_lowercase();
         if !lower.starts_with("status:") {
@@ -103,23 +98,44 @@ impl StatusBackend for LabelsBackend {
             .with_conn(|conn| queries::list_columns_for_board(conn, DEFAULT_LABEL_BOARD_ID))
     }
 
-    async fn fetch_items(&self, _cursor: Option<&str>, app: Option<&tauri::AppHandle>) -> Result<SyncBatch, SyncError> {
-        let columns = self.fetch_columns().await?;
+    async fn fetch_items(
+        &self,
+        _cursor: Option<&str>,
+        app: Option<&tauri::AppHandle>,
+    ) -> Result<SyncBatch, SyncError> {
+        let mut columns = self.db.with_conn(|conn| {
+            let cfg = queries::load_sync_config(conn)?;
+            queries::list_columns_for_board(conn, queries::active_board_id(&cfg))
+        })?;
+        if columns.is_empty() {
+            columns = self.fetch_columns().await?;
+        }
 
         let discovery_due = self.db.with_conn(|conn| {
             let last = queries::get_setting(conn, "repos_discovered_at")?
-                .and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
-            Ok(Utc::now().timestamp() - last >= 900 || queries::list_repositories(conn, true)?.is_empty())
+                .and_then(|s| s.parse::<i64>().ok())
+                .unwrap_or(0);
+            Ok(Utc::now().timestamp() - last >= 900
+                || queries::list_repositories(conn, true)?.is_empty())
         })?;
         if self.tracked_repo_ids.is_empty() && discovery_due {
             match self.github.list_user_repos(&self.token).await {
                 Ok(remote_repos) => {
-                    self.db
-                        .with_conn(|conn| queries::upsert_repositories_batch(conn, &remote_repos))?;
-                    self.db.with_conn(|conn| queries::set_setting(conn, "repos_discovered_at", &Utc::now().timestamp().to_string()))?;
+                    self.db.with_conn(|conn| {
+                        queries::upsert_repositories_batch(conn, &remote_repos)
+                    })?;
+                    self.db.with_conn(|conn| {
+                        queries::set_setting(
+                            conn,
+                            "repos_discovered_at",
+                            &Utc::now().timestamp().to_string(),
+                        )
+                    })?;
                 }
                 Err(err) => {
-                    warn!("Repository discovery failed during label sync, using cached repos: {err}");
+                    warn!(
+                        "Repository discovery failed during label sync, using cached repos: {err}"
+                    );
                 }
             }
         }
@@ -254,6 +270,7 @@ impl StatusBackend for LabelsBackend {
         let mut persisted_issue_ids = std::collections::HashSet::new();
         let mut pending = Vec::new();
         let mut synced_repos = 0usize;
+        let mut last_error = None;
         let mut completed_repos = 0usize;
         while let Some(joined) = set.join_next().await {
             let outcome = joined.unwrap_or(RepoFetchOutcome::Skipped);
@@ -273,7 +290,12 @@ impl StatusBackend for LabelsBackend {
                 RepoFetchOutcome::NotModified {
                     repo_id,
                     repo_full_name,
-                } => (Some(repo_id.clone()), Some(repo_full_name.clone()), None, None),
+                } => (
+                    Some(repo_id.clone()),
+                    Some(repo_full_name.clone()),
+                    None,
+                    None,
+                ),
                 RepoFetchOutcome::Failed {
                     repo_id,
                     repo_full_name,
@@ -287,6 +309,9 @@ impl StatusBackend for LabelsBackend {
                 RepoFetchOutcome::Skipped => (None, None, None, None),
             };
 
+            if error.is_some() {
+                last_error = error.clone();
+            }
             pending.push(outcome);
             if pending.len() >= 16 || set.is_empty() {
                 self.db.with_conn(|conn| {
@@ -297,7 +322,10 @@ impl StatusBackend for LabelsBackend {
                     for outcome in pending.drain(..) {
                         match outcome {
                             RepoFetchOutcome::NotModified { repo_id, .. } => {
-                                tx.execute("UPDATE repositories SET last_synced_at = ?1 WHERE id = ?2", [&now, &repo_id])?;
+                                tx.execute(
+                                    "UPDATE repositories SET last_synced_at = ?1 WHERE id = ?2",
+                                    [&now, &repo_id],
+                                )?;
                                 synced_repos += 1;
                             }
                             RepoFetchOutcome::Modified {
@@ -310,7 +338,11 @@ impl StatusBackend for LabelsBackend {
                                 ..
                             } => {
                                 if complete {
-                                    queries::mark_missing_open_issues_closed(&tx, &repo_id, &open_issue_ids)?;
+                                    queries::mark_missing_open_issues_closed(
+                                        &tx,
+                                        &repo_id,
+                                        &open_issue_ids,
+                                    )?;
                                 }
                                 queries::update_repository_sync_meta(
                                     &tx,
@@ -322,7 +354,11 @@ impl StatusBackend for LabelsBackend {
                                 if !clear_dep_ids.is_empty() {
                                     let empty_deps = IssueDependencies::default();
                                     for dep_id in &clear_dep_ids {
-                                        queries::update_issue_dependencies(&tx, dep_id, &empty_deps)?;
+                                        queries::update_issue_dependencies(
+                                            &tx,
+                                            dep_id,
+                                            &empty_deps,
+                                        )?;
                                     }
                                 }
                                 persisted_issue_ids.extend(open_issue_ids);
@@ -353,6 +389,11 @@ impl StatusBackend for LabelsBackend {
                         issues_count,
                     },
                 );
+            }
+        }
+        if synced_repos == 0 {
+            if let Some(error) = last_error {
+                return Err(SyncError::Sync(error));
             }
         }
         Ok(SyncBatch {
@@ -388,14 +429,19 @@ impl StatusBackend for LabelsBackend {
             )
             .await?;
 
-        // Persist authoritative label metadata returned by GitHub.
-        let mut refreshed = issue;
-        refreshed.labels = updated_labels;
-        refreshed.column_id = Some(target_column.id.clone());
-        let _ = self
-            .db
-            .with_conn(|conn| queries::upsert_issue(conn, &refreshed));
-
+        // The optimistic move owns the local column. Never rewrite a newer edit.
+        self.db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE issues SET labels_json=?1 WHERE id=?2 AND column_id=?3 AND labels_json=?4",
+                rusqlite::params![
+                    serde_json::to_string(&updated_labels)?,
+                    issue_id,
+                    target_column.id,
+                    serde_json::to_string(&issue.labels)?
+                ],
+            )?;
+            Ok(())
+        })?;
         Ok(())
     }
 }

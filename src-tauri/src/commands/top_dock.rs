@@ -47,12 +47,12 @@ pub struct Summary {
     rows: Vec<Row>,
 }
 
-static SUMMARY: std::sync::Mutex<Option<Summary>> = std::sync::Mutex::new(None);
+static SUMMARY: std::sync::Mutex<Option<std::sync::Arc<Summary>>> = std::sync::Mutex::new(None);
 
 #[tauri::command]
 pub fn update_dock_summary(mut summary: Summary) {
     summary.rows.truncate(3);
     if let Ok(mut current) = SUMMARY.lock() {
-        *current = Some(summary);
+        *current = Some(std::sync::Arc::new(summary));
     }
 }

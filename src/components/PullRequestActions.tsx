@@ -1,4 +1,4 @@
-﻿import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, GitMerge, GitPullRequestClosed, Loader2, RotateCcw } from 'lucide-react';
 import { changeLinkedPr } from '../lib/tauri';
 import type { LinkedPr, PrAction } from '../lib/types';
@@ -59,11 +59,25 @@ export function PullRequestActions({ issueId, pr, label, color }: {
   const actions: PrAction[] = pr.state === 'CLOSED' ? ['reopen'] : ['merge', 'squash', 'rebase', 'close'];
   useEffect(() => {
     if (!open) return;
+    root.current?.querySelector<HTMLElement>('[role=menuitem]:enabled')?.focus({ preventScroll: true });
     function outside(e: PointerEvent) {
       if (!root.current?.contains(e.target as Node)) setOpen(false);
     }
     function escape(e: KeyboardEvent) {
-      if (e.key === 'Escape') { e.stopImmediatePropagation(); setOpen(false); }
+      if (e.key === 'Escape') {
+        e.stopImmediatePropagation();
+        setOpen(false);
+        root.current?.querySelector<HTMLButtonElement>('[aria-haspopup]')?.focus();
+      }
+      if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
+        const items = Array.from(root.current?.querySelectorAll<HTMLElement>('[role=menuitem]:enabled') ?? []);
+        if (!items.length) return;
+        e.preventDefault();
+        const index = items.indexOf(document.activeElement as HTMLElement);
+        const next = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1
+          : (index + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+        items[next].focus();
+      }
     }
     window.addEventListener('pointerdown', outside);
     window.addEventListener('keydown', escape, true);
@@ -101,12 +115,12 @@ export function PullRequestActions({ issueId, pr, label, color }: {
   }
   return <div ref={root} className="relative shrink-0">
     <button className={pill + ' hover:bg-current/20 aria-expanded:bg-current/20 ui-transition-colors'}
-      aria-expanded={open} aria-label={'Actions for PR #' + pr.number} disabled={busy}
+      aria-haspopup="menu" aria-expanded={open} aria-label={'Actions for PR #' + pr.number} disabled={busy}
       onClick={() => { setAction(undefined); setOpen(!open); }}>
       {content}
       <ChevronDown aria-hidden="true" size={17} className="border-l border-current/25 pl-1" />
     </button>
-    {open && <div className="absolute right-0 top-full z-20 mt-1.5 w-56 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-elevated)] p-1.5 text-left shadow-2xl backdrop-blur-xl">
+    {open && <div role={action ? 'group' : 'menu'} aria-label="Pull request actions" className="absolute right-0 top-full z-20 mt-1.5 w-56 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-elevated)] p-1.5 text-left shadow-2xl backdrop-blur-xl">
       <p className="mb-1 break-words border-b border-[var(--border-subtle)] px-2 py-1.5 text-xs text-[var(--text-muted)]">{pr.repoFullName} #{pr.number}</p>
       {action ? <>
         <p className="px-2 py-1.5 font-medium">{labels[action]}?</p>
@@ -124,7 +138,7 @@ export function PullRequestActions({ issueId, pr, label, color }: {
           <button disabled={blocked && a !== 'close'}
             className={'flex w-full items-center gap-2 rounded-md px-2 py-1.5 disabled:opacity-40 ' +
               (a === 'close' ? 'text-[var(--status-closed)] hover:bg-current/10' : 'hover:bg-[var(--bg-surface-hover)]')}
-            onClick={() => setAction(a)}><Icon aria-hidden="true" size={14} />{labels[a]}</button>
+            role="menuitem" onClick={() => setAction(a)}><Icon aria-hidden="true" size={14} />{labels[a]}</button>
         </div>;
       })}
     </div>}

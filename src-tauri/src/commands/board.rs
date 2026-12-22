@@ -21,24 +21,33 @@ pub async fn get_board_snapshot(
     state: State<'_, AppState>,
     filter: BoardFilter,
 ) -> AppResult<BoardSnapshot> {
-    let username = state.db.with_conn(|conn| queries::get_setting(conn, "auth_state_meta"))
-        .ok().flatten().and_then(|raw| serde_json::from_str::<crate::models::AuthState>(&raw).ok()).and_then(|a| a.username);
+    let _session = auth::SESSION.read().await;
+    let db = state.db.clone();
     let sync_status = state.sync.current_status();
-
-    state.db.with_conn(|conn| {
-        queries::get_board_snapshot(conn, &filter, sync_status, username)
+    tokio::task::spawn_blocking(move || {
+        db.with_conn(|conn| {
+            let username = queries::get_setting(conn, "auth_state_meta")?
+                .and_then(|raw| serde_json::from_str::<crate::models::AuthState>(&raw).ok())
+                .and_then(|a| a.username);
+            queries::get_board_snapshot(conn, &filter, sync_status, username)
+        })
     })
+    .await
+    .map_err(|e| crate::error::AppError::Internal(e.to_string()))?
 }
 
 #[tauri::command]
 pub async fn list_available_repos(state: State<'_, AppState>) -> AppResult<Vec<Repository>> {
+    let _session = auth::SESSION.read().await;
     if let Some(token) = auth::get_token()? {
         match state.github.list_user_repos(&token).await {
             Ok(remote_repos) => {
                 state
                     .db
                     .with_conn(|conn| queries::upsert_repositories_batch(conn, &remote_repos))?;
-                return state.db.with_conn(|conn| queries::list_repositories(conn, true));
+                return state
+                    .db
+                    .with_conn(|conn| queries::list_repositories(conn, true));
             }
             Err(err) => {
                 warn!("Failed to fetch live repos from GitHub, falling back to cache: {err}");
@@ -46,13 +55,16 @@ pub async fn list_available_repos(state: State<'_, AppState>) -> AppResult<Vec<R
         }
     }
 
-    state.db.with_conn(|conn| queries::list_repositories(conn, true))
+    state
+        .db
+        .with_conn(|conn| queries::list_repositories(conn, true))
 }
 
 #[tauri::command]
 pub async fn list_available_projects(
     state: State<'_, AppState>,
 ) -> AppResult<Vec<ProjectV2Summary>> {
+    let _session = auth::SESSION.read().await;
     if let Some(token) = auth::get_token()? {
         match state.github.fetch_viewer_projects(&token).await {
             Ok(remote_projects) => {
@@ -82,9 +94,11 @@ pub async fn set_sync_config(
     state: State<'_, AppState>,
     config: SyncConfig,
 ) -> AppResult<()> {
+    let _session = auth::SESSION.read().await;
+    let _cycle = state.sync.acquire_cycle_lock().await;
     state
         .db
-        .with_conn(|conn| queries::save_sync_config(conn, &config))?;
+        .transaction(|conn| queries::save_sync_config(conn, &config))?;
     state.sync.nudge();
     let _ = app.emit("board:updated", ());
     Ok(())
@@ -95,6 +109,7 @@ pub async fn trigger_manual_sync(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<SyncReport> {
+    let _session = auth::SESSION.read().await;
     state.sync.run_sync_cycle(Some(&app)).await
 }
 
@@ -104,6 +119,7 @@ pub async fn get_recently_closed_issues(
     repo_ids: Vec<String>,
     limit: u32,
 ) -> AppResult<Vec<Issue>> {
+    let _session = auth::SESSION.read().await;
     const MAX_REPOS: usize = 15;
     let clamped_limit = limit.clamp(1, 100) as usize;
 
@@ -176,10 +192,7 @@ pub async fn get_recently_closed_issues(
                         })
                         .collect(),
                     Err(err) => {
-                        warn!(
-                            "Skipping closed issues fetch for {}: {err}",
-                            repo.full_name
-                        );
+                        warn!("Skipping closed issues fetch for {}: {err}", repo.full_name);
                         Vec::new()
                     }
                 }
@@ -207,5 +220,6 @@ pub async fn get_recently_closed_issues(
 
 #[tauri::command]
 pub async fn get_hidden_issues(state: State<'_, AppState>) -> AppResult<Vec<Issue>> {
+    let _session = auth::SESSION.read().await;
     state.db.with_conn(queries::list_hidden_issues)
 }

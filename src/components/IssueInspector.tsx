@@ -133,6 +133,8 @@ export function IssueInspector() {
   const [isNarrow, setIsNarrow] = useState<boolean>(
     () => typeof window !== 'undefined' && window.innerWidth < 1100,
   );
+  const endResize = useRef<() => void>(() => {});
+  useEffect(() => () => endResize.current(), [selectedIssueId]);
   const [isResizing, setIsResizing] = useState(false);
 
   useEffect(() => {
@@ -225,7 +227,7 @@ export function IssueInspector() {
   useEffect(() => {
     if (!selectedIssueId) return;
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
+      if (event.key !== 'Escape' || event.target === window || document.querySelector('[aria-modal=true]')) return;
       if (useBoardStore.getState().isClosedDrawerOpen) return;
       const wf = useWorkflow.getState();
       if (wf.briefIds.length > 0 || wf.transferIssueId !== null || wf.contextMenu !== null) {
@@ -345,10 +347,11 @@ export function IssueInspector() {
 
   const handleToggleSubIssue = (subId: string, currentState: IssueState) => {
     const nextState: IssueState = currentState === 'CLOSED' ? 'OPEN' : 'CLOSED';
-    setSubIssueOverrides((prev) => ({ ...prev, [subId]: nextState }));
     const existsInSnapshot = snapshot.issues.some((i) => i.id === subId);
     if (existsInSnapshot) {
-      void updateIssue(subId, { state: nextState });
+      void updateIssue(subId, { state: nextState }).then(updated => {
+        if (updated) setSubIssueOverrides(prev => ({ ...prev, [subId]: nextState }));
+      });
     }
   };
 
@@ -448,8 +451,12 @@ export function IssueInspector() {
       setIsResizing(false);
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
+      endResize.current = () => {};
     };
 
+    endResize.current = handlePointerUp;
+    window.addEventListener('pointercancel', handlePointerUp);
     window.addEventListener('pointermove', handlePointerMove);
     window.addEventListener('pointerup', handlePointerUp);
   };
@@ -495,6 +502,14 @@ export function IssueInspector() {
             aria-orientation="vertical"
             aria-label="Resize issue inspector"
             title="Drag to resize inspector (double-click to reset)"
+            tabIndex={0}
+            aria-valuenow={inspectorWidth}
+            onKeyDown={e => {
+              if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+                e.preventDefault();
+                setInspectorWidth(inspectorWidth + (e.key === 'ArrowLeft' ? 20 : -20));
+              }
+            }}
             onPointerDown={handleResizePointerDown}
             onDoubleClick={() => setInspectorWidth(520)}
             className={[
@@ -1102,6 +1117,7 @@ export function IssueInspector() {
                   <li key={sub.id} className="flex items-start justify-between gap-2 py-2">
                     <button
                       type="button"
+                      disabled={!snapshot.issues.some(item => item.id === sub.id)}
                       onClick={() => handleToggleSubIssue(sub.id, sub.resolvedState)}
                       className="flex min-w-0 flex-1 items-start gap-2 text-left text-[13px]"
                     >

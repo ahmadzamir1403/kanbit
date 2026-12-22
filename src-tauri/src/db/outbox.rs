@@ -5,9 +5,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
 use crate::error::AppResult;
-use crate::models::{
-    AddCommentPayload, CreateIssuePayload, MoveStatusPayload, UpdateIssuePayload,
-};
+use crate::models::{AddCommentPayload, CreateIssuePayload, MoveStatusPayload, UpdateIssuePayload};
 
 pub const ACTION_MOVE_STATUS: &str = "MOVE_STATUS";
 pub const ACTION_CREATE_ISSUE: &str = "CREATE_ISSUE";
@@ -50,11 +48,7 @@ pub fn backoff_seconds(attempts: i64) -> i64 {
 }
 
 /// Inserts a new pending mutation job into `sync_outbox`.
-pub fn enqueue<T: Serialize>(
-    conn: &Connection,
-    action_type: &str,
-    payload: &T,
-) -> AppResult<i64> {
+pub fn enqueue<T: Serialize>(conn: &Connection, action_type: &str, payload: &T) -> AppResult<i64> {
     let payload_json = serde_json::to_string(payload)?;
     let now = Utc::now().to_rfc3339();
     conn.execute(
@@ -67,6 +61,8 @@ pub fn enqueue<T: Serialize>(
 
 /// Resets any `IN_FLIGHT` jobs left over from a prior abnormal exit back to `PENDING`.
 pub fn reset_in_flight_jobs(conn: &Connection) -> AppResult<usize> {
+    // Retain recent failed jobs for diagnostics. Never prune pending work.
+    conn.execute("DELETE FROM sync_outbox WHERE status='FAILED' AND datetime(created_at)<datetime('now','-30 days')",[])?;
     let count = conn.execute(
         "UPDATE sync_outbox SET status = ?1 WHERE status = ?2",
         params![STATUS_PENDING, STATUS_IN_FLIGHT],
@@ -82,6 +78,8 @@ pub fn claim_next_pending(conn: &Connection) -> AppResult<Option<OutboxJob>> {
             "SELECT id, action_type, payload_json, status, attempts, last_error, created_at, next_retry_at
              FROM sync_outbox
              WHERE status = ?1
+               AND NOT EXISTS (SELECT 1 FROM sync_outbox AS parent WHERE parent.action_type='CREATE_ISSUE'
+                  AND json_extract(parent.payload_json,'$.localIssueId')=json_extract(sync_outbox.payload_json,'$.issueId'))
                AND (next_retry_at IS NULL OR next_retry_at <= ?2)
              ORDER BY id ASC
              LIMIT 1",
@@ -202,11 +200,19 @@ pub fn rollback_job(conn: &Connection, job: &OutboxJob) -> AppResult<bool> {
             Ok(updated > 0)
         }
         ACTION_CREATE_ISSUE => {
+            if serde_json::from_str::<serde_json::Value>(&job.payload_json)?["remoteIssueId"]
+                .is_string()
+            {
+                return Ok(false);
+            }
             let payload: CreateIssuePayload = serde_json::from_str(&job.payload_json)?;
-            let deleted = conn.execute(
-                "DELETE FROM issues WHERE id = ?1",
-                [payload.local_issue_id],
+            conn.execute(
+                "UPDATE sync_outbox SET status='FAILED',last_error='Parent creation failed'
+                 WHERE status='PENDING' AND json_extract(payload_json,'$.issueId')=?1",
+                [&payload.local_issue_id],
             )?;
+            let deleted =
+                conn.execute("DELETE FROM issues WHERE id = ?1", [payload.local_issue_id])?;
             Ok(deleted > 0)
         }
         ACTION_UPDATE_ISSUE => {
@@ -233,10 +239,14 @@ pub fn rollback_job(conn: &Connection, job: &OutboxJob) -> AppResult<bool> {
         ACTION_ADD_COMMENT => {
             let payload: AddCommentPayload = serde_json::from_str(&job.payload_json)?;
             if let Some(local_id) = payload.local_comment_id {
-                let deleted = conn.execute(
-                    "DELETE FROM issue_comments WHERE id = ?1",
-                    [local_id],
-                )?;
+                let deleted =
+                    conn.execute("DELETE FROM issue_comments WHERE id = ?1", [local_id])?;
+                if deleted > 0 {
+                    conn.execute(
+                        "UPDATE issues SET comments_count=max(0,comments_count-1) WHERE id=?1",
+                        [payload.issue_id],
+                    )?;
+                }
                 Ok(deleted > 0)
             } else {
                 Ok(false)
@@ -460,7 +470,8 @@ mod tests {
                 )?;
 
                 let original_labels = issue.labels.clone();
-                let (prev_col, prev_labels) = queries::move_issue_column(conn, &issue.id, target_col)?;
+                let (prev_col, prev_labels) =
+                    queries::move_issue_column(conn, &issue.id, target_col)?;
                 assert_eq!(prev_col.as_deref(), Some(start_col));
                 assert_eq!(prev_labels, original_labels);
 

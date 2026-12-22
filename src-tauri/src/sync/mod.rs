@@ -40,7 +40,11 @@ pub struct SyncBatch {
 #[async_trait]
 pub trait StatusBackend: Send + Sync {
     async fn fetch_columns(&self) -> Result<Vec<BoardColumn>, SyncError>;
-    async fn fetch_items(&self, cursor: Option<&str>, app: Option<&tauri::AppHandle>) -> Result<SyncBatch, SyncError>;
+    async fn fetch_items(
+        &self,
+        cursor: Option<&str>,
+        app: Option<&tauri::AppHandle>,
+    ) -> Result<SyncBatch, SyncError>;
     async fn move_item_status(
         &self,
         issue_id: &str,
@@ -57,6 +61,12 @@ pub struct SyncEngine {
     notify: Arc<Notify>,
 }
 
+async fn cached_token() -> AppResult<Option<String>> {
+    tokio::task::spawn_blocking(auth::get_token)
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?
+}
+
 impl SyncEngine {
     pub fn new(db: Database, github: GitHubClient) -> Self {
         Self {
@@ -69,10 +79,7 @@ impl SyncEngine {
     }
 
     pub fn current_status(&self) -> SyncStatusEvent {
-        self.status
-            .read()
-            .map(|s| s.clone())
-            .unwrap_or_default()
+        self.status.read().map(|s| s.clone()).unwrap_or_default()
     }
 
     /// Signals the background sync loop to wake up immediately (e.g. after enqueueing an outbox mutation).
@@ -96,7 +103,11 @@ impl SyncEngine {
         }
     }
 
-    fn build_backend(&self, config: &SyncConfig, token: String) -> AppResult<Box<dyn StatusBackend>> {
+    fn build_backend(
+        &self,
+        config: &SyncConfig,
+        token: String,
+    ) -> AppResult<Box<dyn StatusBackend>> {
         match config.mode {
             SyncMode::Labels => Ok(Box::new(LabelsBackend::new(
                 self.db.clone(),
@@ -157,7 +168,7 @@ impl SyncEngine {
                         }
                     }
                     _ = tokio::time::sleep(Duration::from_secs(poll_secs)) => {
-                        if auth::get_token().ok().flatten().is_some() {
+                        if cached_token().await.ok().flatten().is_some() {
                             if let Err(err) = self.run_sync_cycle(Some(&app)).await {
                                 warn!("Scheduled background sync failed: {err}");
                             }
@@ -171,7 +182,7 @@ impl SyncEngine {
     /// Flushes queued optimistic mutations without running a full remote read poll.
     pub async fn process_outbox_only(&self, app: Option<&AppHandle>) -> AppResult<(usize, usize)> {
         let _guard = self.cycle_lock.lock().await;
-        let Some(token) = auth::get_token()? else {
+        let Some(token) = cached_token().await? else {
             return Ok((0, 0));
         };
         let config = self.db.with_conn(queries::load_sync_config)?;
@@ -192,7 +203,7 @@ impl SyncEngine {
     /// updates SQLite, and emits `sync:status` + `board:updated`.
     pub async fn run_sync_cycle(&self, app: Option<&AppHandle>) -> AppResult<SyncReport> {
         let _guard = self.cycle_lock.lock().await;
-        let token = auth::get_token()?.ok_or_else(|| {
+        let token = cached_token().await?.ok_or_else(|| {
             AppError::Auth("Not authenticated with GitHub. Configure auth in Settings.".to_string())
         })?;
 
@@ -267,29 +278,33 @@ impl SyncEngine {
             Ok(())
         })?;
 
-        // 3. Delta-fetch remote issues.
-        let cursor_key = config
-            .active_project_id
-            .as_deref()
-            .map(|pid| format!("project_cursor:{pid}"));
-        let cursor = match &cursor_key {
-            Some(key) => self.db.with_conn(|conn| queries::get_setting(conn, key))?,
-            None => None,
-        };
-
+        // Pagination already visits every item. Retain unchanged rows for
+        // membership reconciliation and project precedence over label updates.
         let fetching = std::time::Instant::now();
         let mentions = async {
             if let Ok(auth_state) = auth::auth_status(&self.db, &self.github).await {
                 if let Some(username) = auth_state.username.filter(|u| !u.trim().is_empty()) {
-                    let tag = self.db.with_conn(|conn| queries::get_setting(conn, "mentions_etag"))
-                        .ok().flatten().filter(|tag| !tag.is_empty());
-                    match self.github.search_mentioned_open_issue_ids(&token, &username, tag.as_deref()).await {
+                    let tag = self
+                        .db
+                        .with_conn(|conn| queries::get_setting(conn, "mentions_etag"))
+                        .ok()
+                        .flatten()
+                        .filter(|tag| !tag.is_empty());
+                    match self
+                        .github
+                        .search_mentioned_open_issue_ids(&token, &username, tag.as_deref())
+                        .await
+                    {
                         Ok(ConditionalResponse::NotModified) => {}
                         Ok(ConditionalResponse::Modified { data, etag }) => {
                             if let Err(err) = self.db.with_conn(|conn| {
                                 let tx = conn.unchecked_transaction()?;
                                 queries::save_mentioned_issue_ids(&tx, &data)?;
-                                queries::set_setting(&tx, "mentions_etag", etag.as_deref().unwrap_or(""))?;
+                                queries::set_setting(
+                                    &tx,
+                                    "mentions_etag",
+                                    etag.as_deref().unwrap_or(""),
+                                )?;
                                 tx.commit()?;
                                 Ok(())
                             }) {
@@ -303,18 +318,40 @@ impl SyncEngine {
                 }
             }
         };
-        let (result, ()) = tokio::join!(backend.fetch_items(cursor.as_deref(), app), mentions);
+        let (result, ()) = tokio::join!(backend.fetch_items(None, app), mentions);
         let batch = result?;
 
         let updated_issues = batch.persisted_issue_ids.len()
-            + batch.issues.iter().filter(|i| !batch.persisted_issue_ids.contains(&i.id)).count();
+            + batch
+                .issues
+                .iter()
+                .filter(|i| !batch.persisted_issue_ids.contains(&i.id))
+                .count();
         let synced_repos = batch.synced_repos;
 
-        self.db.with_conn(|conn| {
-            queries::upsert_repositories_batch(conn, &batch.repositories)?;
-            queries::upsert_issues_batch(conn, &batch.issues)?;
-            if let (Some(ref key), Some(ref next_cursor)) = (&cursor_key, &batch.next_cursor) {
-                queries::set_setting(conn, key, next_cursor)?;
+        self.db.transaction(|conn| {
+            for repo in &batch.repositories {queries::upsert_repository(conn,repo,None)?;}
+            queries::upsert_issues_in_tx(conn,&batch.issues)?;
+            if matches!(config.mode,SyncMode::ProjectsV2 | SyncMode::Hybrid) {
+                if let Some(pid)=config.active_project_id.as_deref(){
+                    let protected=outbox::pending_issue_mutations(conn)?;
+                    let members:Vec<_>=batch.issues.iter().map(|i|&i.id).chain(protected.iter()).collect();
+                    let valid:Vec<_>=columns.iter().filter(|c|c.board_id==pid).map(|c|&c.id).collect();
+                    if !valid.is_empty(){
+                        let fallback=if matches!(config.mode,SyncMode::Hybrid){valid.first().copied()}else{None};
+                        conn.execute("UPDATE issues SET project_item_id=NULL,column_id=?1
+                            WHERE project_item_id IS NOT NULL AND column_id IN (SELECT id FROM board_columns WHERE board_id=?2)
+                            AND id NOT IN (SELECT value FROM json_each(?3))",
+                            rusqlite::params![fallback,pid,serde_json::to_string(&members)?])?;
+                        let valid_json=serde_json::to_string(&valid)?;
+                        conn.execute("UPDATE issues SET column_id=?1 WHERE column_id IN
+                          (SELECT id FROM board_columns WHERE board_id=?2 AND id NOT IN (SELECT value FROM json_each(?3)))
+                          AND id NOT IN (SELECT value FROM json_each(?4))",
+                          rusqlite::params![valid[0],pid,valid_json,serde_json::to_string(&protected)?])?;
+                        conn.execute("DELETE FROM board_columns WHERE board_id=?1 AND id NOT IN (SELECT value FROM json_each(?2))
+                          AND NOT EXISTS (SELECT 1 FROM issues WHERE column_id=board_columns.id)",rusqlite::params![pid,valid_json])?;
+                    }
+                }
             }
             Ok(())
         })?;
@@ -338,8 +375,13 @@ impl SyncEngine {
                                 conn,
                                 rusqlite::TransactionBehavior::Immediate,
                             )?;
+                            for id in &open_ids {
+                                tx.execute(
+                                    "UPDATE issues SET enriched_at = datetime('now') WHERE id = ?1",
+                                    [id],
+                                )?;
+                            }
                             for item in &enrichments {
-                                tx.execute("UPDATE issues SET enriched_at = datetime('now') WHERE id = ?1", [&item.issue_id])?;
                                 queries::update_issue_dependencies(
                                     &tx,
                                     &item.issue_id,
@@ -377,7 +419,10 @@ impl SyncEngine {
             enrichment_ms = enriching.elapsed().as_millis() as u64,
             total_ms = started.elapsed().as_millis() as u64,
             "Sync completed: {} repos, {} issues updated, {} outbox processed, {} failed",
-            synced_repos, updated_issues, processed_outbox, failed_outbox
+            synced_repos,
+            updated_issues,
+            processed_outbox,
+            failed_outbox
         );
 
         Ok(SyncReport {
@@ -400,9 +445,7 @@ impl SyncEngine {
         let mut failed = 0usize;
 
         while let Some(job) = self.db.with_conn(outbox::claim_next_pending)? {
-            let delivery = self
-                .execute_outbox_job(&job, backend, token, config)
-                .await;
+            let delivery = self.execute_outbox_job(&job, backend, token, config).await;
 
             match delivery {
                 Ok(completed_event) => {
@@ -415,6 +458,21 @@ impl SyncEngine {
                 }
                 Err(err) => {
                     failed += 1;
+                    if let AppError::RateLimited { ref reset_at } = err {
+                        let now = chrono::Utc::now();
+                        let retry = reset_at
+                            .as_deref()
+                            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                            .map(|dt| dt.with_timezone(&chrono::Utc))
+                            .filter(|dt| *dt > now)
+                            .unwrap_or_else(|| now + chrono::Duration::minutes(1));
+                        self.db.with_conn(|conn|{
+                            conn.execute("UPDATE sync_outbox SET status='PENDING',next_retry_at=?1 WHERE id=?2",
+                                rusqlite::params![retry.to_rfc3339(),job.id])?;
+                            Ok(())
+                        })?;
+                        return Err(err);
+                    }
                     let permanent = is_permanent_error(&err);
                     let err_msg = err.to_string();
                     let outcome = self.db.with_conn(|conn| {
@@ -426,16 +484,15 @@ impl SyncEngine {
                             .db
                             .with_conn(|conn| outbox::rollback_job(conn, &exhausted_job))
                             .unwrap_or(false);
-                        let failed_issue_id = serde_json::from_str::<serde_json::Value>(
-                            &exhausted_job.payload_json,
-                        )
-                        .ok()
-                        .and_then(|val| {
-                            val.get("issueId")
-                                .or_else(|| val.get("localIssueId"))
-                                .and_then(|v| v.as_str())
-                                .map(ToOwned::to_owned)
-                        });
+                        let failed_issue_id =
+                            serde_json::from_str::<serde_json::Value>(&exhausted_job.payload_json)
+                                .ok()
+                                .and_then(|val| {
+                                    val.get("issueId")
+                                        .or_else(|| val.get("localIssueId"))
+                                        .and_then(|v| v.as_str())
+                                        .map(ToOwned::to_owned)
+                                });
 
                         if let Some(handle) = app {
                             let _ = handle.emit(
@@ -510,32 +567,55 @@ impl SyncEngine {
                     }
                 }
 
-                let created = self
-                    .github
-                    .create_issue(
-                        token,
+                // Checkpoint the remote identity before any fallible project requests.
+                let checkpoint: serde_json::Value = serde_json::from_str(&job.payload_json)?;
+                let domain_issue = if let Some(id) = checkpoint["remoteIssueId"].as_str() {
+                    self.db
+                        .with_conn(|conn| queries::get_issue_by_id(conn, id))?
+                } else {
+                    let created = self
+                        .github
+                        .create_issue(
+                            token,
+                            &payload.repo_full_name,
+                            &payload.title,
+                            &payload.body,
+                            &labels,
+                            &payload.assignees,
+                        )
+                        .await?;
+
+                    let domain_issue = created.into_domain(
+                        &payload.repo_id,
                         &payload.repo_full_name,
-                        &payload.title,
-                        &payload.body,
-                        &labels,
-                        &payload.assignees,
-                    )
-                    .await?;
+                        payload.column_id.clone(),
+                    );
 
-                let mut domain_issue = created.into_domain(
-                    &payload.repo_id,
-                    &payload.repo_full_name,
-                    payload.column_id.clone(),
-                );
-
+                    self.db.transaction(|conn|{
+                        queries::replace_local_issue(conn,&payload.local_issue_id,&domain_issue)?;
+                        conn.execute("UPDATE sync_outbox SET payload_json=json_set(payload_json,'$.remoteIssueId',?1) WHERE id=?2",rusqlite::params![domain_issue.id,job.id])?;
+                        Ok(())
+                    })?;
+                    domain_issue
+                };
                 // If running in Projects v2 or Hybrid mode, also add the new issue to the active project.
                 if matches!(config.mode, SyncMode::ProjectsV2 | SyncMode::Hybrid) {
                     if let Some(ref project_id) = config.active_project_id {
-                        let item_id = self
-                            .github
-                            .add_issue_to_project(token, project_id, &domain_issue.id)
-                            .await?;
-                        domain_issue.project_item_id = Some(item_id.clone());
+                        let item_id = match &domain_issue.project_item_id {
+                            Some(item) => item.clone(),
+                            None => {
+                                self.github
+                                    .add_issue_to_project(token, project_id, &domain_issue.id)
+                                    .await?
+                            }
+                        };
+                        self.db.with_conn(|conn| {
+                            conn.execute(
+                                "UPDATE issues SET project_item_id=?1 WHERE id=?2",
+                                [&item_id, &domain_issue.id],
+                            )?;
+                            Ok(())
+                        })?;
 
                         if let Some(ref col_id) = payload.column_id {
                             if let (Ok(col), Ok(proj)) = (
@@ -545,8 +625,7 @@ impl SyncEngine {
                                     .with_conn(|conn| queries::get_project_by_id(conn, project_id)),
                             ) {
                                 if let Some(ref option_id) = col.project_option_id {
-                                    let _ = self
-                                        .github
+                                    self.github
                                         .update_project_item_status(
                                             token,
                                             project_id,
@@ -554,16 +633,12 @@ impl SyncEngine {
                                             &proj.status_field_id,
                                             option_id,
                                         )
-                                        .await;
+                                        .await?;
                                 }
                             }
                         }
                     }
                 }
-
-                self.db.with_conn(|conn| {
-                    queries::replace_local_issue(conn, &payload.local_issue_id, &domain_issue)
-                })?;
 
                 let issue_number = domain_issue.number;
                 Ok(OutboxCompletedEvent {

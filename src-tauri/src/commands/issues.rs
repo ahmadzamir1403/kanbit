@@ -12,9 +12,8 @@ use crate::models::{
 };
 use crate::AppState;
 
-// The REST client retrieves only the first page of up to 100 comments.
 fn complete_comment_count(comments: &[IssueComment]) -> Option<u32> {
-    (comments.len() < 100).then_some(comments.len() as u32)
+    Some(comments.len() as u32)
 }
 
 /// Creates the destination copy for a cross-owner transfer. GitHub returns 422 when assignees
@@ -37,7 +36,9 @@ async fn create_cross_owner_copy(
         {
             Ok(created) => return Ok(created),
             Err(AppError::GitHubApi { status: 422, .. }) if !assignees.is_empty() => {
-                warn!("Retrying cross-owner issue creation in {target_full_name} without assignees");
+                warn!(
+                    "Retrying cross-owner issue creation in {target_full_name} without assignees"
+                );
                 assignees.clear();
             }
             Err(AppError::GitHubApi { status: 422, .. }) if !labels.is_empty() => {
@@ -55,6 +56,7 @@ pub async fn get_issue_detail(
     state: State<'_, AppState>,
     issue_id: String,
 ) -> AppResult<IssueDetail> {
+    let _session = auth::SESSION.read().await;
     let mut detail = state
         .db
         .with_conn(|conn| queries::get_issue_detail(conn, &issue_id))?;
@@ -78,14 +80,15 @@ pub async fn get_issue_detail(
                 let fetched_count = remote_comments.len() as u32;
                 let total = complete_comment_count(&remote_comments);
                 let _ = state.db.with_conn(|conn| {
-                    read_state_changed |= queries::cache_remote_comments(
-                        conn, &issue_id, &remote_comments, total,
-                    )?;
+                    read_state_changed |=
+                        queries::cache_remote_comments(conn, &issue_id, &remote_comments, total)?;
                     read_state_changed |=
                         queries::mark_issue_comments_read(conn, &issue_id, Some(fetched_count))?;
                     Ok(())
                 });
-                detail.comments = remote_comments;
+                detail.comments = state
+                    .db
+                    .with_conn(|conn| queries::list_issue_comments(conn, &issue_id))?;
                 detail.issue.comments_count =
                     total.unwrap_or_else(|| detail.issue.comments_count.max(fetched_count));
             }
@@ -135,7 +138,8 @@ pub async fn move_issue_column(
     issue_id: String,
     target_column_id: String,
 ) -> AppResult<()> {
-    state.db.with_conn(|conn| {
+    let _session = auth::SESSION.read().await;
+    state.db.transaction(|conn| {
         let (previous_column_id, previous_labels) =
             queries::move_issue_column(conn, &issue_id, &target_column_id)?;
         outbox::enqueue(
@@ -162,6 +166,7 @@ pub async fn pin_issue(
     state: State<'_, AppState>,
     issue_id: String,
 ) -> AppResult<()> {
+    let _session = auth::SESSION.read().await;
     state
         .db
         .with_conn(|conn| queries::pin_issue(conn, &issue_id))?;
@@ -175,6 +180,7 @@ pub async fn unpin_issue(
     state: State<'_, AppState>,
     issue_id: String,
 ) -> AppResult<()> {
+    let _session = auth::SESSION.read().await;
     state
         .db
         .with_conn(|conn| queries::unpin_issue(conn, &issue_id))?;
@@ -188,6 +194,7 @@ pub async fn hide_issue(
     state: State<'_, AppState>,
     issue_id: String,
 ) -> AppResult<()> {
+    let _session = auth::SESSION.read().await;
     state
         .db
         .with_conn(|conn| queries::hide_issue(conn, &issue_id))?;
@@ -201,6 +208,7 @@ pub async fn unhide_issue(
     state: State<'_, AppState>,
     issue_id: String,
 ) -> AppResult<()> {
+    let _session = auth::SESSION.read().await;
     state
         .db
         .with_conn(|conn| queries::unhide_issue(conn, &issue_id))?;
@@ -214,6 +222,7 @@ pub async fn mark_issue_comments_read(
     state: State<'_, AppState>,
     issue_id: String,
 ) -> AppResult<()> {
+    let _session = auth::SESSION.read().await;
     let changed = state
         .db
         .with_conn(|conn| queries::mark_issue_comments_read(conn, &issue_id, None))?;
@@ -229,12 +238,13 @@ pub async fn create_issue(
     state: State<'_, AppState>,
     input: CreateIssueInput,
 ) -> AppResult<Issue> {
+    let _session = auth::SESSION.read().await;
     let author = auth::auth_status(&state.db, &state.github)
         .await
         .ok()
         .and_then(|a| a.username);
 
-    let created = state.db.with_conn(|conn| {
+    let created = state.db.transaction(|conn| {
         let local_issue = queries::create_issue_local(conn, &input, author.as_deref())?;
         outbox::enqueue(
             conn,
@@ -265,7 +275,8 @@ pub async fn update_issue(
     issue_id: String,
     patch: IssuePatch,
 ) -> AppResult<Issue> {
-    let updated = state.db.with_conn(|conn| {
+    let _session = auth::SESSION.read().await;
+    let updated = state.db.transaction(|conn| {
         let (issue, rollback_payload) = queries::update_issue_local(conn, &issue_id, &patch)?;
         outbox::enqueue(conn, outbox::ACTION_UPDATE_ISSUE, &rollback_payload)?;
         Ok(issue)
@@ -283,6 +294,7 @@ pub async fn add_issue_comment(
     issue_id: String,
     body: String,
 ) -> AppResult<IssueComment> {
+    let _session = auth::SESSION.read().await;
     let trimmed = body.trim();
     if trimmed.is_empty() {
         return Err(AppError::InvalidInput(
@@ -306,7 +318,7 @@ pub async fn add_issue_comment(
         updated_at: now,
     };
 
-    state.db.with_conn(|conn| {
+    state.db.transaction(|conn| {
         let issue = queries::get_issue_by_id(conn, &issue_id)?;
         queries::insert_issue_comment(conn, &issue_id, &optimistic_comment)?;
         outbox::enqueue(
@@ -330,6 +342,7 @@ pub async fn add_issue_comment(
 
 #[tauri::command]
 pub async fn proxy_github_image(state: State<'_, AppState>, url: String) -> AppResult<String> {
+    let _session = auth::SESSION.read().await;
     let token = auth::get_token().ok().flatten();
     state
         .github
@@ -344,9 +357,9 @@ pub async fn upload_issue_image(
     filename: String,
     data_base64: String,
 ) -> AppResult<String> {
-    let token = auth::get_token()?.ok_or_else(|| {
-        AppError::Auth("Sign in to GitHub before uploading images.".to_string())
-    })?;
+    let _session = auth::SESSION.read().await;
+    let token = auth::get_token()?
+        .ok_or_else(|| AppError::Auth("Sign in to GitHub before uploading images.".to_string()))?;
     state
         .github
         .upload_issue_image(&token, &repo_full_name, &filename, &data_base64)
@@ -358,8 +371,13 @@ pub async fn list_repo_collaborators(
     state: State<'_, AppState>,
     repo_full_name: String,
 ) -> AppResult<Vec<UserRef>> {
-    let token = auth::get_token()?.ok_or_else(|| AppError::Auth("Sign in to load repository people.".into()))?;
-    state.github.fetch_repo_collaborators(&token, &repo_full_name).await
+    let _session = auth::SESSION.read().await;
+    let token = auth::get_token()?
+        .ok_or_else(|| AppError::Auth("Sign in to load repository people.".into()))?;
+    state
+        .github
+        .fetch_repo_collaborators(&token, &repo_full_name)
+        .await
 }
 
 #[tauri::command]
@@ -369,6 +387,7 @@ pub async fn transfer_issue(
     issue_id: String,
     target_repo_id: String,
 ) -> AppResult<Issue> {
+    let _session = auth::SESSION.write().await;
     // Serialize transfers with full sync cycles so an in-flight poll cannot overwrite the
     // transferred issue with a stale snapshot after we update the local cache.
     let _cycle_guard = state.sync.acquire_cycle_lock().await;
@@ -377,7 +396,7 @@ pub async fn transfer_issue(
         let issue = queries::get_issue_by_id(conn, &issue_id)?;
         let target = queries::get_repository_by_id(conn, &target_repo_id)?;
         let pending: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sync_outbox WHERE status IN ('PENDING', 'IN_FLIGHT') AND json_extract(payload_json, '$.issueId') = ?1)",
+            "SELECT EXISTS(SELECT 1 FROM sync_outbox WHERE status IN ('PENDING', 'IN_FLIGHT') AND (json_extract(payload_json, '$.issueId') = ?1 OR json_extract(payload_json, '$.remoteIssueId') = ?1))",
             [&issue_id], |row| row.get(0))?;
         if pending || issue.number <= 0 {
             return Err(AppError::InvalidInput("Wait for this issue to finish syncing before transferring.".into()));
@@ -387,7 +406,8 @@ pub async fn transfer_issue(
         }
         Ok((issue, target))
     })?;
-    let token = auth::get_token()?.ok_or_else(|| AppError::Auth("Sign in to transfer issues.".into()))?;
+    let token =
+        auth::get_token()?.ok_or_else(|| AppError::Auth("Sign in to transfer issues.".into()))?;
     let source_owner = issue.repo_full_name.split('/').next().unwrap_or("");
     let desired_status_label = issue.column_id.as_deref().and_then(|col_id| {
         state
@@ -410,7 +430,11 @@ pub async fn transfer_issue(
         // GitHub rejects issue creation with 422 when any requested label is missing in the
         // destination repository, so only carry over labels the destination already has. Ensure
         // the board's status label exists (creating it if needed) to preserve the issue's column.
-        match state.github.list_repo_labels(&token, &target.full_name).await {
+        match state
+            .github
+            .list_repo_labels(&token, &target.full_name)
+            .await
+        {
             Ok(existing_labels) => {
                 label_names.retain(|name| {
                     existing_labels
@@ -434,7 +458,10 @@ pub async fn transfer_issue(
                             .await
                             .is_ok();
                     if status_ready {
-                        if !label_names.iter().any(|l| l.eq_ignore_ascii_case(status_lbl)) {
+                        if !label_names
+                            .iter()
+                            .any(|l| l.eq_ignore_ascii_case(status_lbl))
+                        {
                             label_names.push(status_lbl.clone());
                         }
                     } else {
@@ -456,7 +483,8 @@ pub async fn transfer_issue(
                 }
             }
         }
-        let assignee_logins: Vec<String> = issue.assignees.iter().map(|a| a.login.clone()).collect();
+        let assignee_logins: Vec<String> =
+            issue.assignees.iter().map(|a| a.login.clone()).collect();
         let moved_body = if issue.body.trim().is_empty() {
             format!(
                 "_Moved from {}#{} ({})_",
@@ -552,19 +580,22 @@ pub async fn transfer_issue(
         return Ok(saved);
     }
 
-    let result = state.github.transfer_issue(&token, &issue.id, &target.id).await?;
+    let result = state
+        .github
+        .transfer_issue(&token, &issue.id, &target.id)
+        .await?;
     let remote = &result["transferIssue"]["issue"];
     let new_id = remote["id"]
         .as_str()
         .filter(|s| !s.is_empty())
         .unwrap_or(&issue.id)
         .to_string();
-    let number = remote["number"].as_i64().ok_or_else(|| {
-        AppError::GraphQL("Transfer response missing issue number".into())
-    })?;
-    let url = remote["url"].as_str().ok_or_else(|| {
-        AppError::GraphQL("Transfer response missing URL".into())
-    })?;
+    let number = remote["number"]
+        .as_i64()
+        .ok_or_else(|| AppError::GraphQL("Transfer response missing issue number".into()))?;
+    let url = remote["url"]
+        .as_str()
+        .ok_or_else(|| AppError::GraphQL("Transfer response missing URL".into()))?;
     let updated_at = remote["updatedAt"]
         .as_str()
         .map(ToOwned::to_owned)
@@ -608,7 +639,13 @@ pub async fn transfer_issue(
             let existing_names: Vec<String> = labels.iter().map(|l| l.name.clone()).collect();
             let mut swapped = state
                 .github
-                .swap_status_label(&token, &target.full_name, number, &existing_names, target_label)
+                .swap_status_label(
+                    &token,
+                    &target.full_name,
+                    number,
+                    &existing_names,
+                    target_label,
+                )
                 .await;
             if swapped.is_err() {
                 // The destination repository may not have the board's status label yet.
@@ -624,7 +661,13 @@ pub async fn transfer_issue(
                     .await;
                 swapped = state
                     .github
-                    .swap_status_label(&token, &target.full_name, number, &existing_names, target_label)
+                    .swap_status_label(
+                        &token,
+                        &target.full_name,
+                        number,
+                        &existing_names,
+                        target_label,
+                    )
                     .await;
             }
             match swapped {
@@ -661,9 +704,15 @@ pub async fn get_issue_context(
     app: AppHandle,
     state: State<'_, AppState>,
     issue_id: String,
+    dependencies_only: Option<bool>,
 ) -> AppResult<serde_json::Value> {
-    let issue = state.db.with_conn(|conn| queries::get_issue_by_id(conn, &issue_id))?;
-    let token = auth::get_token()?.ok_or_else(|| AppError::Auth("Sign in to refresh context".into()))?;
+    let _session = auth::SESSION.read().await;
+    let issue = state
+        .db
+        .with_conn(|conn| queries::get_issue_by_id(conn, &issue_id))?;
+    let token =
+        auth::get_token()?.ok_or_else(|| AppError::Auth("Sign in to refresh context".into()))?;
+    crate::github::rest::validate_repo_full_name(&issue.repo_full_name)?;
     let mut blocks = Vec::new();
     let mut blocked_by = Vec::new();
     for (endpoint, is_blocks) in [("blocking", true), ("blocked_by", false)] {
@@ -731,6 +780,12 @@ pub async fn get_issue_context(
         }
     }
     let dependencies = crate::models::IssueDependencies { blocks, blocked_by };
+    if dependencies_only == Some(true) {
+        state
+            .db
+            .with_conn(|conn| queries::update_issue_dependencies(conn, &issue_id, &dependencies))?;
+        return Ok(serde_json::json!({"dependencies":dependencies}));
+    }
     let comments = state
         .github
         .fetch_issue_comments(&token, &issue.repo_full_name, issue.number)
@@ -747,13 +802,18 @@ pub async fn get_issue_context(
     let _ = state.db.with_conn(|conn| {
         queries::update_issue_dependencies(conn, &issue_id, &dependencies)?;
         queries::update_issue_linked_prs(conn, &issue_id, &linked_prs)?;
-        queries::cache_remote_comments(conn, &issue_id, &comments, complete_comment_count(&comments))
+        queries::cache_remote_comments(
+            conn,
+            &issue_id,
+            &comments,
+            complete_comment_count(&comments),
+        )
     });
     let _ = app.emit("board:updated", ());
 
     Ok(serde_json::json!({
         "dependencies": dependencies,
-        "comments": comments,
+        "comments": state.db.with_conn(|conn|queries::list_issue_comments(conn,&issue_id))?,
         "linkedPrs": linked_prs,
         "subIssues": sub_issues,
     }))
@@ -769,20 +829,37 @@ pub async fn change_linked_pr(
     sha: String,
     action: String,
 ) -> AppResult<Vec<crate::models::LinkedPr>> {
-    let mut issue = state.db.with_conn(|conn| queries::get_issue_by_id(conn, &issue_id))?;
-    let pr = issue.linked_prs.iter_mut().find(|pr| {
-        pr.number == number && pr.repo_full_name.as_deref() == Some(repo.as_str())
-            && pr.head_sha.as_deref() == Some(sha.as_str())
-    }).ok_or_else(|| AppError::InvalidInput("Pull request changed. Refresh and try again.".into()))?;
-    let token = auth::get_token()?.ok_or_else(|| AppError::Auth("Sign in to update a PR".into()))?;
-    pr.state = state.github.change_pull_request(&token, &repo, number, &action, &sha).await?;
+    let _session = auth::SESSION.read().await;
+    let mut issue = state
+        .db
+        .with_conn(|conn| queries::get_issue_by_id(conn, &issue_id))?;
+    let pr = issue
+        .linked_prs
+        .iter_mut()
+        .find(|pr| {
+            pr.number == number
+                && pr.repo_full_name.as_deref() == Some(repo.as_str())
+                && pr.head_sha.as_deref() == Some(sha.as_str())
+        })
+        .ok_or_else(|| {
+            AppError::InvalidInput("Pull request changed. Refresh and try again.".into())
+        })?;
+    let token =
+        auth::get_token()?.ok_or_else(|| AppError::Auth("Sign in to update a PR".into()))?;
+    pr.state = state
+        .github
+        .change_pull_request(&token, &repo, number, &action, &sha)
+        .await?;
     pr.merge_state_status = None;
     pr.checks_state = None;
     pr.review_decision = None;
     pr.mergeable = None;
     if let Err(err) = state.db.with_conn(|conn| {
         queries::update_issue_linked_prs(conn, &issue_id, &issue.linked_prs)?;
-        conn.execute("UPDATE issues SET enriched_at = NULL WHERE id = ?1", [&issue_id])?;
+        conn.execute(
+            "UPDATE issues SET enriched_at = NULL WHERE id = ?1",
+            [&issue_id],
+        )?;
         Ok(())
     }) {
         warn!("GitHub updated PR but cache update failed: {err}");

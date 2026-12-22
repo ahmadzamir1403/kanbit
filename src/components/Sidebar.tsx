@@ -1,3 +1,4 @@
+import { useWorkspaceClock } from '../lib/useWorkspaceClock';
 import { UserAvatar } from './UserAvatar';
 import { useMemo } from 'react';
 import { useDroppable } from '@dnd-kit/core';
@@ -171,10 +172,10 @@ export function Sidebar({ todayCount, isOverlay = false, onCloseOverlay }: Sideb
 
   const privateFields = useWorkflow((s) => s.privateFields);
 
+  const now = useWorkspaceClock();
   const snoozedCount = useMemo(() => {
-    const now = Date.now();
     return Object.values(privateFields).filter((f) => isIssueSnoozed(f, now)).length;
-  }, [privateFields]);
+  }, [privateFields, now]);
 
   const hiddenRepoCount = useMemo(
     () => snapshot.repositories.filter((r) => r.isHidden).length,

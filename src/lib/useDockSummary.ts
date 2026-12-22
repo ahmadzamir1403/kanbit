@@ -6,10 +6,12 @@ import type { TodayItems } from './useTodayItems';
 import { collectActivity, type DockHistory } from './dockActivity';
 import { isTauriRuntime } from './tauri';
 
+let delivery = Promise.resolve();
+
 function load(key: string): DockHistory | null {
   try {
     const value = JSON.parse(localStorage.getItem(key) ?? 'null');
-    return value?.issues && Number.isSafeInteger(value.sequence) ? value : null;
+    return value?.issues && typeof value.issues === "object" && Object.values(value.issues as DockHistory["issues"]).every(v => v && Array.isArray(v.commentIds) && Number.isFinite(v.timestamp)) && Number.isSafeInteger(value.sequence) ? value : null;
   } catch { return null; }
 }
 
@@ -37,9 +39,11 @@ export function useDockSummary({ attentionItems, workspaceReady, allIssues }: To
     const subscription = listen<string>('dock:open', ({ payload }) => {
       const board = useBoardStore.getState();
       if (board.activeView === 'showcase') board.setActiveView('workspace');
-      if (cache.current) cache.current.opened = null;
-      activate();
-      void board.selectIssue(payload);
+      void board.selectIssue(payload).then(() => {
+        if (useBoardStore.getState().selectedIssueDetail?.issue.id !== payload) return;
+        if (cache.current) cache.current.opened = null;
+        activate();
+      });
     });
     return () => { void subscription.then(stop => stop()); };
   }, [active]);
@@ -73,7 +77,7 @@ export function useDockSummary({ attentionItems, workspaceReady, allIssues }: To
     const payload = JSON.stringify(data);
     if (state.sent === payload) return;
     state.sent = payload;
-    void invoke('update_dock_summary', { summary: data }).catch(error => {
+    delivery = delivery.then(() => invoke<void>('update_dock_summary', { summary: data })).catch(error => {
       state.sent = undefined;
       console.error(error);
     });

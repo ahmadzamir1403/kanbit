@@ -211,16 +211,9 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Hide scrollbars visually while keeping smooth wheel/trackpad scrolling */
 * {
-  scrollbar-width: none;
-  -ms-overflow-style: none;
-}
-
-*::-webkit-scrollbar {
-  display: none;
-  width: 0;
-  height: 0;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
 }
 
 /* GitHub-flavored Markdown prose inside IssueInspector */
@@ -384,3 +377,6 @@
   box-shadow: inset 3px 0 #34d399;
   background-image: linear-gradient(90deg, #34d39916, transparent 90%);
 }
+
+@font-face { font-family: Inter; font-style: normal; font-weight: 100 900; font-display: swap; src: url('@fontsource-variable/inter/files/inter-latin-wght-normal.woff2') format('woff2'); }
+@font-face { font-family: 'JetBrains Mono'; font-style: normal; font-weight: 100 800; font-display: swap; src: url('@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2') format('woff2'); }

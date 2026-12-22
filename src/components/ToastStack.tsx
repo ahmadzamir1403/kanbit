@@ -1,4 +1,3 @@
-import { useEffect, useRef } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -10,7 +9,6 @@ import {
 import type { ToastItem } from '../lib/types';
 import { useBoardStore } from '../store/boardStore';
 
-const DEFAULT_SUCCESS_DURATION_MS = 3200;
 
 function getToastVisual(kind: ToastItem['kind']) {
   switch (kind) {
@@ -45,60 +43,13 @@ function getToastVisual(kind: ToastItem['kind']) {
 export function ToastStack() {
   const toasts = useBoardStore((s) => s.toasts);
   const dismissToast = useBoardStore((s) => s.dismissToast);
-  const timersRef = useRef<Map<string, { handle: number; sig: string }>>(new Map());
-
-  useEffect(() => {
-    const activeIds = new Set(toasts.map((t) => t.id));
-
-    for (const [id, entry] of timersRef.current.entries()) {
-      if (!activeIds.has(id)) {
-        window.clearTimeout(entry.handle);
-        timersRef.current.delete(id);
-      }
-    }
-
-    for (const toast of toasts) {
-      const sig = `${toast.title}|${toast.message ?? ''}|${toast.durationMs ?? ''}`;
-      const existing = timersRef.current.get(toast.id);
-      if (existing && existing.sig === sig) continue;
-      if (existing) {
-        window.clearTimeout(existing.handle);
-        timersRef.current.delete(toast.id);
-      }
-
-      const duration =
-        toast.durationMs !== undefined
-          ? toast.durationMs
-          : toast.kind === 'success'
-            ? DEFAULT_SUCCESS_DURATION_MS
-            : undefined;
-      if (duration !== undefined && duration > 0) {
-        const handle = window.setTimeout(() => {
-          timersRef.current.delete(toast.id);
-          dismissToast(toast.id);
-        }, duration);
-        timersRef.current.set(toast.id, { handle, sig });
-      }
-    }
-  }, [toasts, dismissToast]);
-
-  useEffect(() => {
-    const timers = timersRef.current;
-    return () => {
-      for (const entry of timers.values()) {
-        window.clearTimeout(entry.handle);
-      }
-      timers.clear();
-    };
-  }, []);
-
   if (toasts.length === 0) return null;
 
   return (
     <div
       aria-live="polite"
       aria-label="Notifications"
-      className="pointer-events-none fixed right-4 bottom-4 z-50 flex w-[360px] max-w-[calc(100vw-2rem)] flex-col gap-2"
+      className="pointer-events-none fixed right-4 top-16 z-50 flex w-[360px] max-w-[calc(100vw-2rem)] flex-col gap-2"
     >
       {toasts.map((toast) => {
         const visual = getToastVisual(toast.kind);

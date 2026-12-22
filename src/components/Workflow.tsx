@@ -1,3 +1,4 @@
+import { useWorkspaceClock } from '../lib/useWorkspaceClock';
 import { AssigneeFaces } from './UserAvatar';
 import type { TodayItems } from '../lib/useTodayItems';
 import { CloseDropZone } from './CloseDropZone';
@@ -109,6 +110,8 @@ export function PrivateIssueFields({ issue }: { issue: Issue }) {
   const closedIssues = useBoardStore((s) => s.closedIssues);
   const selectIssue = useBoardStore((s) => s.selectIssue);
 
+  const detail = useBoardStore(s => s.isLoadingDetail ? null : s.selectedIssueDetail);
+  const ready = detail?.issue.id === issue.id;
   const [error, setError] = useState('');
   const [loadingCtx, setLoadingCtx] = useState(false);
 
@@ -118,12 +121,13 @@ export function PrivateIssueFields({ issue }: { issue: Issue }) {
   );
 
   useEffect(() => {
+    if (!ready) return;
     let active = true;
     setError('');
     setLoadingCtx(true);
     useWorkflow
       .getState()
-      .refreshContext(issue.id)
+      .refreshContext(issue.id, detail)
       .catch((e) => {
         if (active) setError(extractErrorMessage(e, 'Unable to refresh issue context'));
       })
@@ -133,7 +137,7 @@ export function PrivateIssueFields({ issue }: { issue: Issue }) {
     return () => {
       active = false;
     };
-  }, [issue.id]);
+  }, [issue.id, ready]);
 
   const deps = useMemo(
     () => activeDependencies(issue, context, snapshot.issues, closedIssues),
@@ -842,7 +846,7 @@ export function TransferIssueModal() {
             type="button"
             disabled={isTransferring}
             onClick={close}
-            aria-label="Close transfer dialog"
+            data-dismiss-dialog aria-label="Close transfer dialog"
             className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
           >
             <X className="h-4 w-4" />
@@ -1102,7 +1106,7 @@ export function BriefDialog() {
           <button
             type="button"
             onClick={() => useWorkflow.getState().openBrief([])}
-            aria-label="Close AI brief dialog"
+            data-dismiss-dialog aria-label="Close AI brief dialog"
             className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
           >
             <X className="h-4 w-4" />
@@ -2310,7 +2314,7 @@ export function SnoozedIssuesDrawer() {
                   </div>
                   <button
                     type="button"
-                    onClick={() => void selectIssue(entry.id)}
+                    onClick={() => { closeSnoozedDrawer(); void selectIssue(entry.id); }}
                     className="mt-1 block w-full text-left text-[13.5px] font-medium text-[var(--text-primary)] hover:text-[var(--accent-hover)]"
                   >
                     {entry.title}
@@ -2342,12 +2346,11 @@ export function SnoozedIssuesDrawer() {
 export function WorkflowRuntime() {
   const fields = useWorkflow((s) => s.privateFields);
   const snapshot = useBoardStore((s) => s.snapshot);
-  const [now, setNow] = useState(() => Date.now());
+  const now = useWorkspaceClock();
 
   useEffect(() => {
-    const id = window.setInterval(() => setNow(Date.now()), 30_000);
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
+      if (e.key !== 'Escape' || e.target === window || document.querySelector('[aria-modal=true]')) return;
       const wf = useWorkflow.getState();
       if (wf.contextMenu) {
         wf.openContextMenu(null);
@@ -2361,7 +2364,6 @@ export function WorkflowRuntime() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
-      window.clearInterval(id);
       window.removeEventListener('keydown', onKeyDown);
     };
   }, []);

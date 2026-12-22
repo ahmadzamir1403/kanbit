@@ -1,3 +1,4 @@
+#[cfg(not(windows))]
 use std::process::Command;
 
 use tauri::{AppHandle, Emitter, State};
@@ -9,6 +10,7 @@ use crate::AppState;
 
 #[tauri::command]
 pub async fn auth_status(state: State<'_, AppState>) -> AppResult<AuthState> {
+    let _session = auth::SESSION.read().await;
     auth::auth_status(&state.db, &state.github).await
 }
 
@@ -25,6 +27,9 @@ pub async fn auth_import_gh_cli(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<AuthState> {
+    auth::cancel_device_flow();
+    let _session = auth::SESSION.write().await;
+    let _guard = state.sync.acquire_cycle_lock().await;
     let result = auth::import_gh_cli(&state.db, &state.github).await?;
     state.sync.nudge();
     let _ = app.emit("board:updated", ());
@@ -37,6 +42,9 @@ pub async fn auth_set_pat(
     state: State<'_, AppState>,
     token: String,
 ) -> AppResult<AuthState> {
+    auth::cancel_device_flow();
+    let _session = auth::SESSION.write().await;
+    let _guard = state.sync.acquire_cycle_lock().await;
     let result = auth::set_pat(&state.db, &state.github, &token).await?;
     state.sync.nudge();
     let _ = app.emit("board:updated", ());
@@ -45,7 +53,11 @@ pub async fn auth_set_pat(
 
 #[tauri::command]
 pub async fn auth_logout(app: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
+    auth::cancel_device_flow();
+    let _session = auth::SESSION.write().await;
+    let _guard = state.sync.acquire_cycle_lock().await;
     auth::logout(&state.db)?;
+    super::top_dock::update_dock_summary(Default::default());
     let _ = app.emit("board:updated", ());
     Ok(())
 }
@@ -53,7 +65,12 @@ pub async fn auth_logout(app: AppHandle, state: State<'_, AppState>) -> AppResul
 fn validate_external_url(raw: &str) -> AppResult<&str> {
     let trimmed = raw.trim();
     let valid_scheme = trimmed.starts_with("https://") || trimmed.starts_with("http://");
-    if !valid_scheme {
+    if !valid_scheme
+        || trimmed.contains(['"', '\\'])
+        || !reqwest::Url::parse(trimmed).is_ok_and(|u| {
+            u.host_str().is_some() && u.username().is_empty() && u.password().is_none()
+        })
+    {
         return Err(AppError::InvalidInput(
             "Only http:// and https:// URLs can be opened externally".to_string(),
         ));
@@ -72,22 +89,37 @@ pub fn open_external_url(url: String) -> AppResult<()> {
 
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        Command::new("rundll32")
-            .args(["url.dll,FileProtocolHandler", clean_url])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()?;
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        let url: Vec<u16> = clean_url.encode_utf16().chain([0]).collect();
+        let result = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                windows_sys::core::w!("open"),
+                url.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                1,
+            )
+        };
+        if result as isize <= 32 {
+            return Err(AppError::Internal("Unable to open URL".into()));
+        }
     }
 
     #[cfg(target_os = "macos")]
     {
-        Command::new("open").arg(clean_url).spawn()?;
+        let mut child = Command::new("open").arg(clean_url).spawn()?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        Command::new("xdg-open").arg(clean_url).spawn()?;
+        let mut child = Command::new("xdg-open").arg(clean_url).spawn()?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
     }
 
     Ok(())
@@ -166,7 +198,8 @@ mod tests {
         // Well-formed http(s) URLs with leading/trailing whitespace trim cleanly and succeed.
         for case in 0..40 {
             let scheme = if case % 2 == 0 { "https://" } else { "http://" };
-            let candidate = format!("  {scheme}github.com/utopiabuilder/repo-{case}?tab=issues#L{case}  ");
+            let candidate =
+                format!("  {scheme}github.com/utopiabuilder/repo-{case}?tab=issues#L{case}  ");
             let parsed = validate_external_url(&candidate).expect("valid URL must pass");
             assert_eq!(parsed, candidate.trim());
         }

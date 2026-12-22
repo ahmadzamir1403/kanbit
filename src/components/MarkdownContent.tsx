@@ -1,10 +1,11 @@
+import { ErrorBoundary } from './ErrorBoundary';
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import ReactMarkdown, { type Components } from 'react-markdown';
+import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { ExternalLink, Image as ImageIcon, Loader2, X } from 'lucide-react';
 import { isGithubHostedImageUrl, preprocessGithubMarkdown } from '../lib/markdown';
-import { openExternalUrl, proxyGithubImage } from '../lib/tauri';
+import { isTauriRuntime, openExternalUrl, proxyGithubImage } from '../lib/tauri';
 
 export interface MarkdownContentProps {
   content: string;
@@ -16,7 +17,11 @@ const imageInFlight = new Map<string, Promise<string>>();
 
 function fetchProxiedImage(url: string): Promise<string> {
   const cached = imageDataCache.get(url);
-  if (cached) return Promise.resolve(cached);
+  if (cached) {
+    imageDataCache.delete(url);
+    imageDataCache.set(url, cached);
+    return Promise.resolve(cached);
+  }
 
   const pending = imageInFlight.get(url);
   if (pending) return pending;
@@ -24,6 +29,12 @@ function fetchProxiedImage(url: string): Promise<string> {
   const request = proxyGithubImage(url)
     .then((dataUrl) => {
       imageDataCache.set(url, dataUrl);
+      let size = Array.from(imageDataCache.values()).reduce((sum, v) => sum + v.length, 0);
+      for (const [key, value] of imageDataCache) {
+        if (size <= 24 * 1024 * 1024 && imageDataCache.size <= 64) break;
+        size -= value.length;
+        imageDataCache.delete(key);
+      }
       imageInFlight.delete(url);
       return dataUrl;
     })
@@ -94,7 +105,7 @@ function ImageLightbox({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close image preview"
+            data-dismiss-dialog aria-label="Close image preview"
             className="flex h-8 w-8 items-center justify-center rounded-md border border-[var(--border-default)] bg-[var(--bg-surface-elevated)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] ui-transition-colors"
           >
             <X className="h-4 w-4" />
@@ -247,6 +258,16 @@ function GitHubImage({
     <span className="my-2 block">
       <img
         src={displaySrc}
+        role="button"
+        tabIndex={0}
+        aria-label={alt || 'Preview image'}
+        onKeyDown={e => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            e.stopPropagation();
+            e.currentTarget.click();
+          }
+        }}
         alt={alt ?? ''}
         loading="lazy"
         onError={handleImgError}
@@ -277,7 +298,7 @@ export function MarkdownContent({ content, className }: MarkdownContentProps) {
           onOpenLightbox={(state) => setLightbox(state)}
         />
       ),
-      a: ({ href, children, ...rest }) => (
+      a: ({ href, children, node: _node, ...rest }) => (
         <a href={href} target="_blank" rel="noreferrer" {...rest}>
           {children}
         </a>
@@ -289,9 +310,15 @@ export function MarkdownContent({ content, className }: MarkdownContentProps) {
   return (
     <>
       <div className={className ? `gh-markdown ${className}` : 'gh-markdown'}>
-        <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+        <ErrorBoundary>
+        <ReactMarkdown urlTransform={(url, key, node) =>
+          !isTauriRuntime() && node.tagName === 'img' && key === 'src' &&
+          /^data:image\/(?:png|jpeg|gif|webp);base64,[a-z0-9+/=]+$/i.test(url)
+            ? url : defaultUrlTransform(url)
+        } remarkPlugins={[remarkGfm]} components={components}>
           {processed}
         </ReactMarkdown>
+        </ErrorBoundary>
       </div>
       {lightbox && (
         <ImageLightbox lightbox={lightbox} onClose={() => setLightbox(null)} />

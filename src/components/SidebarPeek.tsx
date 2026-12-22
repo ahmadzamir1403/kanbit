@@ -56,6 +56,6 @@ export function SidebarPeek({ todayCount }: { todayCount: number }) {
     }} inert={!visible} data-testid="sidebar-peek"
     className={'fixed inset-y-0 left-0 z-40 shadow-2xl transition-[transform,translate,visibility] duration-200 motion-reduce:transition-none ' +
       (visible ? 'translate-x-0' : 'invisible pointer-events-none -translate-x-full shadow-none')}>
-    <Sidebar isOverlay todayCount={todayCount} onCloseOverlay={() => setVisible(false)} />
+    {visible && <Sidebar isOverlay todayCount={todayCount} onCloseOverlay={() => setVisible(false)} />}
   </div>;
 }

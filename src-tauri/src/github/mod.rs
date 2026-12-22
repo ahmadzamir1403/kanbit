@@ -88,6 +88,12 @@ impl GitHubClient {
     }
 
     pub(crate) fn update_rate_limit(&self, headers: &HeaderMap) {
+        if headers
+            .get("x-ratelimit-resource")
+            .is_some_and(|v| v != "core")
+        {
+            return;
+        }
         let remaining = headers
             .get("x-ratelimit-remaining")
             .and_then(|v| v.to_str().ok())
@@ -159,7 +165,9 @@ impl GitHubClient {
             return Ok((ConditionalResponse::NotModified, None));
         }
 
-        let last = resp.headers().get("link")
+        let last = resp
+            .headers()
+            .get("link")
             .and_then(|v| v.to_str().ok())
             .and_then(last_page);
         let new_etag = resp
@@ -169,7 +177,13 @@ impl GitHubClient {
             .map(ToOwned::to_owned);
 
         let data: T = self.parse_json_response(resp).await?;
-        Ok((ConditionalResponse::Modified { data, etag: new_etag }, last))
+        Ok((
+            ConditionalResponse::Modified {
+                data,
+                etag: new_etag,
+            },
+            last,
+        ))
     }
 
     pub(crate) async fn parse_json_response<T: DeserializeOwned>(
@@ -185,9 +199,27 @@ impl GitHubClient {
                 .get("x-ratelimit-remaining")
                 .and_then(|v| v.to_str().ok())
                 .and_then(|s| s.parse::<u32>().ok());
-            if remaining == Some(0) || status == StatusCode::TOO_MANY_REQUESTS {
+            if resp.headers().contains_key("retry-after")
+                || remaining == Some(0)
+                || status == StatusCode::TOO_MANY_REQUESTS
+            {
                 return Err(AppError::RateLimited {
-                    reset_at: self.rate_limit().reset_at,
+                    reset_at: resp
+                        .headers()
+                        .get("retry-after")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|s| s.parse::<i64>().ok())
+                        .map(|delay| {
+                            (Utc::now() + chrono::Duration::seconds(delay.clamp(1, 86400)))
+                                .to_rfc3339()
+                        })
+                        .or_else(|| {
+                            if remaining == Some(0) {
+                                self.rate_limit().reset_at
+                            } else {
+                                None
+                            }
+                        }),
                 });
             }
         }
@@ -196,8 +228,19 @@ impl GitHubClient {
             let text = resp.text().await.unwrap_or_default();
             let message = serde_json::from_str::<serde_json::Value>(&text)
                 .ok()
-                .and_then(|v| v.get("message").and_then(|m| m.as_str()).map(ToOwned::to_owned))
+                .and_then(|v| {
+                    v.get("message")
+                        .and_then(|m| m.as_str())
+                        .map(ToOwned::to_owned)
+                })
                 .unwrap_or(text);
+            if status == StatusCode::FORBIDDEN
+                && message
+                    .to_ascii_lowercase()
+                    .contains("secondary rate limit")
+            {
+                return Err(AppError::RateLimited { reset_at: None });
+            }
             return Err(AppError::GitHubApi {
                 status: status.as_u16(),
                 message,
@@ -210,14 +253,26 @@ impl GitHubClient {
 
 // Read only the page number. Never send credentials to a URL from a response header.
 fn last_page(links: &str) -> Option<usize> {
-    let last = links.split(',').find(|part| part.contains("rel=\"last\""))?;
+    let last = links
+        .split(',')
+        .find(|part| part.contains("rel=\"last\""))?;
     let url = reqwest::Url::parse(last.split_once('<')?.1.split_once('>')?.0).ok()?;
-    let page = url.query_pairs().find(|(key, _)| key == "page")?.1.parse().ok();
+    let page = url
+        .query_pairs()
+        .find(|(key, _)| key == "page")?
+        .1
+        .parse()
+        .ok();
     page
 }
 
 #[test]
 fn parses_last_page_without_confusing_per_page() {
-    assert_eq!(last_page(r#"<https://api.github.com/issues?page=2>; rel="next", <https://api.github.com/issues?per_page=100&page=7>; rel="last""#), Some(7));
+    assert_eq!(
+        last_page(
+            r#"<https://api.github.com/issues?page=2>; rel="next", <https://api.github.com/issues?per_page=100&page=7>; rel="last""#
+        ),
+        Some(7)
+    );
     assert_eq!(last_page(""), None);
 }

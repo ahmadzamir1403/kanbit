@@ -46,10 +46,10 @@ pub fn validate_drop_url(raw: &str) -> AppResult<&str> {
             "Issue URL is empty or exceeds maximum length".to_string(),
         ));
     }
-    let valid_scheme = trimmed.starts_with("https://") || trimmed.starts_with("http://");
+    let valid_scheme = trimmed.starts_with("https://github.com/");
     if !valid_scheme {
         return Err(AppError::InvalidInput(
-            "Only http:// and https:// URLs can be pasted via external drop".to_string(),
+            "Only GitHub issue URLs can be pasted via external drop".to_string(),
         ));
     }
     if trimmed.chars().any(|c| c.is_whitespace()) {
@@ -58,35 +58,6 @@ pub fn validate_drop_url(raw: &str) -> AppResult<&str> {
         ));
     }
     Ok(trimmed)
-}
-
-#[tauri::command]
-pub async fn drop_issue_link_at_cursor(
-    window: WebviewWindow,
-    url: String,
-) -> AppResult<DropPasteResult> {
-    let clean_url = validate_drop_url(&url)?.to_string();
-
-    #[cfg(target_os = "windows")]
-    {
-        let self_hwnd = window
-            .hwnd()
-            .map(|h| h.0 as usize)
-            .map_err(|e| AppError::InvalidInput(format!("Unable to resolve window handle: {e}")))?;
-
-        tokio::task::spawn_blocking(move || win32::paste_url_at_cursor(self_hwnd, &clean_url))
-            .await
-            .map_err(|e| AppError::InvalidInput(format!("Drop-paste task failed: {e}")))?
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = (window, clean_url);
-        Ok(DropPasteResult {
-            pasted: false,
-            reason: Some("unsupported_platform".to_string()),
-        })
-    }
 }
 
 /// Starts an OS-level cursor watcher while an issue card is being dragged.
@@ -98,11 +69,22 @@ pub fn start_external_drag_watch(
     app: AppHandle,
     window: WebviewWindow,
     issue_id: String,
-    issue_number: i64,
-    repo_full_name: String,
-    url: String,
+    state: tauri::State<'_, crate::AppState>,
 ) -> AppResult<()> {
-    let clean_url = validate_drop_url(&url)?.to_string();
+    let issue = state
+        .db
+        .with_conn(|conn| crate::db::queries::get_issue_by_id(conn, &issue_id))?;
+    let repo_full_name = issue.repo_full_name;
+    let issue_number = issue.number;
+    crate::github::rest::validate_repo_full_name(&repo_full_name)?;
+    let clean_url = validate_drop_url(&issue.html_url)?.to_string();
+    if issue_number <= 0
+        || clean_url != format!("https://github.com/{repo_full_name}/issues/{issue_number}")
+    {
+        return Err(AppError::InvalidInput(
+            "Expected a GitHub issue link".into(),
+        ));
+    }
 
     #[cfg(target_os = "windows")]
     {
@@ -124,7 +106,14 @@ pub fn start_external_drag_watch(
 
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (app, window, issue_id, issue_number, repo_full_name, clean_url);
+        let _ = (
+            app,
+            window,
+            issue_id,
+            issue_number,
+            repo_full_name,
+            clean_url,
+        );
         Ok(())
     }
 }
@@ -154,17 +143,17 @@ mod win32 {
     use super::{DropPasteResult, ExternalDragCompletedEvent, ExternalDragStateEvent};
     use crate::error::AppResult;
 
-    type HWND = *mut c_void;
-    type HDC = *mut c_void;
-    type HINSTANCE = *mut c_void;
-    type HICON = *mut c_void;
-    type HCURSOR = *mut c_void;
-    type HBRUSH = *mut c_void;
-    type HFONT = *mut c_void;
-    type HBITMAP = *mut c_void;
-    type HGDIOBJ = *mut c_void;
-    type HMENU = *mut c_void;
-    type BOOL = i32;
+    type WindowHandle = *mut c_void;
+    type DeviceContext = *mut c_void;
+    type InstanceHandle = *mut c_void;
+    type IconHandle = *mut c_void;
+    type CursorHandle = *mut c_void;
+    type BrushHandle = *mut c_void;
+    type FontHandle = *mut c_void;
+    type BitmapHandle = *mut c_void;
+    type GdiObject = *mut c_void;
+    type MenuHandle = *mut c_void;
+    type WinBool = i32;
 
     const GA_ROOT: u32 = 2;
     const SM_SWAPBUTTON: i32 = 23;
@@ -188,7 +177,7 @@ mod win32 {
     const SW_HIDE: i32 = 0;
     const SW_SHOWNOACTIVATE: i32 = 4;
 
-    const HWND_TOPMOST: HWND = (-1isize) as HWND;
+    const HWND_TOPMOST: WindowHandle = (-1isize) as WindowHandle;
     const SWP_NOSIZE: u32 = 0x0001;
     const SWP_NOACTIVATE: u32 = 0x0010;
     const SWP_SHOWWINDOW: u32 = 0x0040;
@@ -225,21 +214,21 @@ mod win32 {
 
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    pub(super) struct POINT {
+    pub(super) struct Point {
         pub x: i32,
         pub y: i32,
     }
 
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    pub(super) struct SIZE {
+    pub(super) struct Size {
         pub cx: i32,
         pub cy: i32,
     }
 
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    pub(super) struct RECT {
+    pub(super) struct Rect {
         pub left: i32,
         pub top: i32,
         pub right: i32,
@@ -248,7 +237,7 @@ mod win32 {
 
     #[repr(C)]
     #[derive(Clone, Copy)]
-    pub(super) struct BLENDFUNCTION {
+    pub(super) struct BlendFunction {
         blend_op: u8,
         blend_flags: u8,
         source_constant_alpha: u8,
@@ -257,7 +246,7 @@ mod win32 {
 
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    pub(super) struct BITMAPINFOHEADER {
+    pub(super) struct BitmapInfoHeader {
         bi_size: u32,
         bi_width: i32,
         bi_height: i32,
@@ -273,7 +262,7 @@ mod win32 {
 
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    struct RGBQUAD {
+    struct RgbQuad {
         blue: u8,
         green: u8,
         red: u8,
@@ -282,23 +271,23 @@ mod win32 {
 
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    struct BITMAPINFO {
-        bmi_header: BITMAPINFOHEADER,
-        bmi_colors: [RGBQUAD; 1],
+    struct BitmapInfo {
+        bmi_header: BitmapInfoHeader,
+        bmi_colors: [RgbQuad; 1],
     }
 
     #[repr(C)]
     #[derive(Clone, Copy)]
-    pub(super) struct MSG {
-        hwnd: HWND,
+    pub(super) struct Message {
+        hwnd: WindowHandle,
         message: u32,
         w_param: usize,
         l_param: isize,
         time: u32,
-        pt: POINT,
+        pt: Point,
     }
 
-    impl Default for MSG {
+    impl Default for Message {
         fn default() -> Self {
             Self {
                 hwnd: ptr::null_mut(),
@@ -306,30 +295,30 @@ mod win32 {
                 w_param: 0,
                 l_param: 0,
                 time: 0,
-                pt: POINT::default(),
+                pt: Point::default(),
             }
         }
     }
 
     #[repr(C)]
-    pub(super) struct WNDCLASSEXW {
+    pub(super) struct WindowClassEx {
         cb_size: u32,
         style: u32,
-        lpfn_wnd_proc: Option<unsafe extern "system" fn(HWND, u32, usize, isize) -> isize>,
+        lpfn_wnd_proc: Option<unsafe extern "system" fn(WindowHandle, u32, usize, isize) -> isize>,
         cb_cls_extra: i32,
         cb_wnd_extra: i32,
-        h_instance: HINSTANCE,
-        h_icon: HICON,
-        h_cursor: HCURSOR,
-        hbr_background: HBRUSH,
+        h_instance: InstanceHandle,
+        h_icon: IconHandle,
+        h_cursor: CursorHandle,
+        hbr_background: BrushHandle,
         lpsz_menu_name: *const u16,
         lpsz_class_name: *const u16,
-        h_icon_sm: HICON,
+        h_icon_sm: IconHandle,
     }
 
     #[repr(C)]
     #[derive(Clone, Copy)]
-    struct MOUSEINPUT {
+    struct MouseInput {
         dx: i32,
         dy: i32,
         mouse_data: u32,
@@ -340,7 +329,7 @@ mod win32 {
 
     #[repr(C)]
     #[derive(Clone, Copy)]
-    struct KEYBDINPUT {
+    struct KeyboardInput {
         w_vk: u16,
         w_scan: u16,
         dw_flags: u32,
@@ -350,7 +339,7 @@ mod win32 {
 
     #[repr(C)]
     #[derive(Clone, Copy)]
-    struct HARDWAREINPUT {
+    struct HardwareInput {
         u_msg: u32,
         w_param_l: u16,
         w_param_h: u16,
@@ -358,39 +347,39 @@ mod win32 {
 
     #[repr(C)]
     #[derive(Clone, Copy)]
-    union INPUT_UNION {
-        mi: MOUSEINPUT,
-        ki: KEYBDINPUT,
-        hi: HARDWAREINPUT,
+    union InputUnion {
+        mi: MouseInput,
+        ki: KeyboardInput,
+        hi: HardwareInput,
     }
 
     #[repr(C)]
     #[derive(Clone, Copy)]
-    pub(super) struct INPUT {
+    pub(super) struct Input {
         r#type: u32,
-        u: INPUT_UNION,
+        u: InputUnion,
     }
 
     #[link(name = "kernel32")]
     extern "system" {
-        fn GetModuleHandleW(lp_module_name: *const u16) -> HINSTANCE;
+        fn GetModuleHandleW(lp_module_name: *const u16) -> InstanceHandle;
     }
 
     #[link(name = "user32")]
     extern "system" {
-        fn GetCursorPos(lp_point: *mut POINT) -> BOOL;
-        fn GetWindowRect(hwnd: HWND, lp_rect: *mut RECT) -> BOOL;
-        fn WindowFromPoint(point: POINT) -> HWND;
-        fn GetAncestor(hwnd: HWND, ga_flags: u32) -> HWND;
-        fn GetWindowThreadProcessId(hwnd: HWND, lpdw_process_id: *mut u32) -> u32;
-        fn GetClassNameW(hwnd: HWND, lp_class_name: *mut u16, n_max_count: i32) -> i32;
+        fn GetCursorPos(lp_point: *mut Point) -> WinBool;
+        fn GetWindowRect(hwnd: WindowHandle, lp_rect: *mut Rect) -> WinBool;
+        fn WindowFromPoint(point: Point) -> WindowHandle;
+        fn GetAncestor(hwnd: WindowHandle, ga_flags: u32) -> WindowHandle;
+        fn GetWindowThreadProcessId(hwnd: WindowHandle, lpdw_process_id: *mut u32) -> u32;
+        fn GetClassNameW(hwnd: WindowHandle, lp_class_name: *mut u16, n_max_count: i32) -> i32;
         fn GetAsyncKeyState(v_key: i32) -> i16;
         fn GetSystemMetrics(n_index: i32) -> i32;
-        fn SetForegroundWindow(hwnd: HWND) -> BOOL;
-        fn GetForegroundWindow() -> HWND;
-        fn SendInput(c_inputs: u32, p_inputs: *const INPUT, cb_size: i32) -> u32;
+        fn SetForegroundWindow(hwnd: WindowHandle) -> WinBool;
+        fn GetForegroundWindow() -> WindowHandle;
+        fn SendInput(c_inputs: u32, p_inputs: *const Input, cb_size: i32) -> u32;
 
-        fn RegisterClassExW(lpwcx: *const WNDCLASSEXW) -> u16;
+        fn RegisterClassExW(lpwcx: *const WindowClassEx) -> u16;
         fn CreateWindowExW(
             dw_ex_style: u32,
             lp_class_name: *const u16,
@@ -400,68 +389,68 @@ mod win32 {
             y: i32,
             n_width: i32,
             n_height: i32,
-            h_wnd_parent: HWND,
-            h_menu: HMENU,
-            h_instance: HINSTANCE,
+            h_wnd_parent: WindowHandle,
+            h_menu: MenuHandle,
+            h_instance: InstanceHandle,
             lp_param: *mut c_void,
-        ) -> HWND;
-        fn DefWindowProcW(hwnd: HWND, msg: u32, w_param: usize, l_param: isize) -> isize;
-        fn ShowWindow(hwnd: HWND, n_cmd_show: i32) -> BOOL;
+        ) -> WindowHandle;
+        fn DefWindowProcW(hwnd: WindowHandle, msg: u32, w_param: usize, l_param: isize) -> isize;
+        fn ShowWindow(hwnd: WindowHandle, n_cmd_show: i32) -> WinBool;
         fn SetWindowPos(
-            hwnd: HWND,
-            hwnd_insert_after: HWND,
+            hwnd: WindowHandle,
+            hwnd_insert_after: WindowHandle,
             x: i32,
             y: i32,
             cx: i32,
             cy: i32,
             u_flags: u32,
-        ) -> BOOL;
-        fn DestroyWindow(hwnd: HWND) -> BOOL;
+        ) -> WinBool;
+        fn DestroyWindow(hwnd: WindowHandle) -> WinBool;
         fn UpdateLayeredWindow(
-            hwnd: HWND,
-            hdc_dst: HDC,
-            ppt_dst: *const POINT,
-            psize: *const SIZE,
-            hdc_src: HDC,
-            ppt_src: *const POINT,
+            hwnd: WindowHandle,
+            hdc_dst: DeviceContext,
+            ppt_dst: *const Point,
+            psize: *const Size,
+            hdc_src: DeviceContext,
+            ppt_src: *const Point,
             cr_key: u32,
-            pblend: *const BLENDFUNCTION,
+            pblend: *const BlendFunction,
             dw_flags: u32,
-        ) -> BOOL;
+        ) -> WinBool;
         fn DrawTextW(
-            hdc: HDC,
+            hdc: DeviceContext,
             lpch_text: *const u16,
             cch_text: i32,
-            lprc: *mut RECT,
+            lprc: *mut Rect,
             format: u32,
         ) -> i32;
         fn PeekMessageW(
-            lp_msg: *mut MSG,
-            hwnd: HWND,
+            lp_msg: *mut Message,
+            hwnd: WindowHandle,
             w_msg_filter_min: u32,
             w_msg_filter_max: u32,
             w_remove_msg: u32,
-        ) -> BOOL;
-        fn TranslateMessage(lp_msg: *const MSG) -> BOOL;
-        fn DispatchMessageW(lp_msg: *const MSG) -> isize;
+        ) -> WinBool;
+        fn TranslateMessage(lp_msg: *const Message) -> WinBool;
+        fn DispatchMessageW(lp_msg: *const Message) -> isize;
     }
 
     #[link(name = "gdi32")]
     extern "system" {
-        fn CreateCompatibleDC(hdc: HDC) -> HDC;
-        fn DeleteDC(hdc: HDC) -> BOOL;
+        fn CreateCompatibleDC(hdc: DeviceContext) -> DeviceContext;
+        fn DeleteDC(hdc: DeviceContext) -> WinBool;
         fn CreateDIBSection(
-            hdc: HDC,
-            lpbmi: *const BITMAPINFO,
+            hdc: DeviceContext,
+            lpbmi: *const BitmapInfo,
             usage: u32,
             ppv_bits: *mut *mut c_void,
             h_section: *mut c_void,
             offset: u32,
-        ) -> HBITMAP;
-        fn SelectObject(hdc: HDC, h: HGDIOBJ) -> HGDIOBJ;
-        fn DeleteObject(ho: HGDIOBJ) -> BOOL;
-        fn SetBkMode(hdc: HDC, mode: i32) -> i32;
-        fn SetTextColor(hdc: HDC, color: u32) -> u32;
+        ) -> BitmapHandle;
+        fn SelectObject(hdc: DeviceContext, h: GdiObject) -> GdiObject;
+        fn DeleteObject(ho: GdiObject) -> WinBool;
+        fn SetBkMode(hdc: DeviceContext, mode: i32) -> i32;
+        fn SetTextColor(hdc: DeviceContext, color: u32) -> u32;
         fn CreateFontW(
             c_height: i32,
             c_width: i32,
@@ -477,7 +466,7 @@ mod win32 {
             i_quality: u32,
             i_pitch_and_family: u32,
             psz_face_name: *const u16,
-        ) -> HFONT;
+        ) -> FontHandle;
     }
 
     fn to_wide(s: &str) -> Vec<u16> {
@@ -510,7 +499,7 @@ mod win32 {
     static ACTIVE_WATCH: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
 
     unsafe extern "system" fn pill_wnd_proc(
-        hwnd: HWND,
+        hwnd: WindowHandle,
         msg: u32,
         w_param: usize,
         l_param: isize,
@@ -522,8 +511,8 @@ mod win32 {
         let class_name = to_wide("GhBoardDragPillWindow");
         PILL_CLASS_ONCE.call_once(|| {
             let h_instance = unsafe { GetModuleHandleW(ptr::null()) };
-            let wc = WNDCLASSEXW {
-                cb_size: size_of::<WNDCLASSEXW>() as u32,
+            let wc = WindowClassEx {
+                cb_size: size_of::<WindowClassEx>() as u32,
                 style: 0,
                 lpfn_wnd_proc: Some(pill_wnd_proc),
                 cb_cls_extra: 0,
@@ -548,16 +537,16 @@ mod win32 {
         font_face: &str,
         font_height: i32,
         weight: i32,
-        rect: RECT,
+        rect: Rect,
         flags: u32,
         out_mask: &mut [u8],
     ) {
         let wide_text = to_wide(text);
         let wide_face = to_wide(font_face);
 
-        let bmi = BITMAPINFO {
-            bmi_header: BITMAPINFOHEADER {
-                bi_size: size_of::<BITMAPINFOHEADER>() as u32,
+        let bmi = BitmapInfo {
+            bmi_header: BitmapInfoHeader {
+                bi_size: size_of::<BitmapInfoHeader>() as u32,
                 bi_width: CANVAS_W,
                 bi_height: -CANVAS_H, // top-down
                 bi_planes: 1,
@@ -565,7 +554,7 @@ mod win32 {
                 bi_compression: BI_RGB,
                 ..Default::default()
             },
-            bmi_colors: [RGBQUAD::default()],
+            bmi_colors: [RgbQuad::default()],
         };
 
         unsafe {
@@ -574,14 +563,7 @@ mod win32 {
                 return;
             }
             let mut bits: *mut c_void = ptr::null_mut();
-            let bmp = CreateDIBSection(
-                dc,
-                &bmi,
-                DIB_RGB_COLORS,
-                &mut bits,
-                ptr::null_mut(),
-                0,
-            );
+            let bmp = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0);
             if bmp.is_null() || bits.is_null() {
                 DeleteDC(dc);
                 return;
@@ -633,7 +615,7 @@ mod win32 {
     }
 
     struct FloatingPill {
-        hwnd: HWND,
+        hwnd: WindowHandle,
         issue_number: i64,
         over_valid_target: bool,
         visible: bool,
@@ -679,7 +661,7 @@ mod win32 {
             })
         }
 
-        fn paint_layered_surface(&mut self, pt: POINT) {
+        fn paint_layered_surface(&mut self, pt: Point) {
             let w = CANVAS_W as usize;
             let h = CANVAS_H as usize;
             let total = w * h;
@@ -709,7 +691,7 @@ mod win32 {
                 "Consolas",
                 -11,
                 FW_SEMIBOLD,
-                RECT {
+                Rect {
                     left: chip_x0,
                     top: chip_y0,
                     right: chip_x0 + chip_w,
@@ -730,7 +712,7 @@ mod win32 {
                 "Segoe UI",
                 -12,
                 FW_MEDIUM,
-                RECT {
+                Rect {
                     left: chip_x0 + chip_w + 8,
                     top: SHADOW_PAD,
                     right: SHADOW_PAD + PILL_W - 10,
@@ -740,9 +722,9 @@ mod win32 {
                 &mut label_mask,
             );
 
-            let bmi = BITMAPINFO {
-                bmi_header: BITMAPINFOHEADER {
-                    bi_size: size_of::<BITMAPINFOHEADER>() as u32,
+            let bmi = BitmapInfo {
+                bmi_header: BitmapInfoHeader {
+                    bi_size: size_of::<BitmapInfoHeader>() as u32,
                     bi_width: CANVAS_W,
                     bi_height: -CANVAS_H,
                     bi_planes: 1,
@@ -750,7 +732,7 @@ mod win32 {
                     bi_compression: BI_RGB,
                     ..Default::default()
                 },
-                bmi_colors: [RGBQUAD::default()],
+                bmi_colors: [RgbQuad::default()],
             };
 
             unsafe {
@@ -759,14 +741,7 @@ mod win32 {
                     return;
                 }
                 let mut bits: *mut c_void = ptr::null_mut();
-                let bmp = CreateDIBSection(
-                    dc,
-                    &bmi,
-                    DIB_RGB_COLORS,
-                    &mut bits,
-                    ptr::null_mut(),
-                    0,
-                );
+                let bmp = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0);
                 if bmp.is_null() || bits.is_null() {
                     DeleteDC(dc);
                     return;
@@ -809,8 +784,15 @@ mod win32 {
                         let mut col = [0.0f32; 4];
 
                         // 1. Soft floating drop shadow
-                        let d_shadow =
-                            sd_round_rect(px, py - 2.5, pill_cx, pill_cy, pill_hx, pill_hy, pill_rad);
+                        let d_shadow = sd_round_rect(
+                            px,
+                            py - 2.5,
+                            pill_cx,
+                            pill_cy,
+                            pill_hx,
+                            pill_hy,
+                            pill_rad,
+                        );
                         if d_shadow < 8.0 {
                             let s = (1.0 - (d_shadow.max(0.0) / 8.0)).clamp(0.0, 1.0);
                             blend_over(&mut col, 0.0, 0.0, 0.0, 0.36 * s * s);
@@ -843,15 +825,8 @@ mod win32 {
                             }
 
                             // Left #number chip background
-                            let d_chip = sd_round_rect(
-                                px,
-                                py,
-                                chip_cx,
-                                chip_cy,
-                                chip_hx,
-                                chip_hy,
-                                chip_hy,
-                            );
+                            let d_chip =
+                                sd_round_rect(px, py, chip_cx, chip_cy, chip_hx, chip_hy, chip_hy);
                             let chip_cov = (0.5 - d_chip).clamp(0.0, 1.0);
                             if chip_cov > 0.0 {
                                 blend_over(
@@ -889,16 +864,16 @@ mod win32 {
                     }
                 }
 
-                let dst_pt = POINT {
+                let dst_pt = Point {
                     x: pt.x + PILL_OFFSET_X,
                     y: pt.y + PILL_OFFSET_Y,
                 };
-                let src_pt = POINT { x: 0, y: 0 };
-                let size = SIZE {
+                let src_pt = Point { x: 0, y: 0 };
+                let size = Size {
                     cx: CANVAS_W,
                     cy: CANVAS_H,
                 };
-                let blend = BLENDFUNCTION {
+                let blend = BlendFunction {
                     blend_op: AC_SRC_OVER,
                     blend_flags: 0,
                     source_constant_alpha: 255,
@@ -925,7 +900,7 @@ mod win32 {
             self.rendered = true;
         }
 
-        fn update_and_show(&mut self, pt: POINT, over_valid_target: bool) {
+        fn update_and_show(&mut self, pt: Point, over_valid_target: bool) {
             let needs_repaint = !self.rendered || self.over_valid_target != over_valid_target;
             self.over_valid_target = over_valid_target;
 
@@ -965,7 +940,7 @@ mod win32 {
         }
 
         fn pump_messages(&self) {
-            let mut msg = MSG::default();
+            let mut msg = Message::default();
             while unsafe { PeekMessageW(&mut msg, self.hwnd, 0, 0, PM_REMOVE) } != 0 {
                 unsafe {
                     TranslateMessage(&msg);
@@ -997,7 +972,7 @@ mod win32 {
         (unsafe { GetAsyncKeyState(vk) } as u16 & 0x8000) != 0
     }
 
-    fn window_class_name(hwnd: HWND) -> String {
+    fn window_class_name(hwnd: WindowHandle) -> String {
         let mut buf = [0u16; 128];
         let len = unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
         if len <= 0 {
@@ -1006,7 +981,7 @@ mod win32 {
         String::from_utf16_lossy(&buf[..len as usize])
     }
 
-    fn window_pid(hwnd: HWND) -> u32 {
+    fn window_pid(hwnd: WindowHandle) -> u32 {
         let mut pid = 0u32;
         unsafe {
             GetWindowThreadProcessId(hwnd, &mut pid);
@@ -1014,7 +989,7 @@ mod win32 {
         pid
     }
 
-    fn root_window(hwnd: HWND) -> HWND {
+    fn root_window(hwnd: WindowHandle) -> WindowHandle {
         if hwnd.is_null() {
             return hwnd;
         }
@@ -1038,12 +1013,12 @@ mod win32 {
     }
 
     fn inspect_point(
-        self_hwnd: HWND,
-        self_root: HWND,
+        self_hwnd: WindowHandle,
+        self_root: WindowHandle,
         self_pid: u32,
-        pt: POINT,
+        pt: Point,
     ) -> (bool, bool) {
-        let mut rect = RECT::default();
+        let mut rect = Rect::default();
         let outside_rect = if unsafe { GetWindowRect(self_root, &mut rect) } != 0 {
             pt.x < rect.left || pt.x >= rect.right || pt.y < rect.top || pt.y >= rect.bottom
         } else {
@@ -1104,7 +1079,7 @@ mod win32 {
                 return;
             }
 
-            let self_hwnd = self_hwnd_raw as HWND;
+            let self_hwnd = self_hwnd_raw as WindowHandle;
             let self_root = root_window(self_hwnd);
             let self_pid = std::process::id();
 
@@ -1119,7 +1094,7 @@ mod win32 {
                     break;
                 }
 
-                let mut pt = POINT::default();
+                let mut pt = Point::default();
                 let has_pt = unsafe { GetCursorPos(&mut pt) } != 0;
                 let mouse_down = is_primary_mouse_down();
 
@@ -1170,12 +1145,11 @@ mod win32 {
                 drop(pill.take());
 
                 if is_outside {
-                    let result = paste_url_at_cursor(self_hwnd_raw, &url).unwrap_or(
-                        DropPasteResult {
+                    let result =
+                        paste_url_at_cursor(self_hwnd_raw, &url).unwrap_or(DropPasteResult {
                             pasted: false,
                             reason: Some("unfocused".to_string()),
-                        },
-                    );
+                        });
                     let _ = app.emit(
                         "drag-paste:completed",
                         ExternalDragCompletedEvent {
@@ -1206,12 +1180,20 @@ mod win32 {
         });
     }
 
-    pub(super) fn paste_url_at_cursor(self_hwnd_raw: usize, url: &str) -> AppResult<DropPasteResult> {
-        let self_hwnd = self_hwnd_raw as HWND;
+    pub(super) fn paste_url_at_cursor(
+        self_hwnd_raw: usize,
+        url: &str,
+    ) -> AppResult<DropPasteResult> {
+        static PASTE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = PASTE
+            .try_lock()
+            .map_err(|_| crate::error::AppError::Internal("Paste already in progress".into()))?;
+        let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
+        let self_hwnd = self_hwnd_raw as WindowHandle;
         let self_root = root_window(self_hwnd);
         let self_pid = std::process::id();
 
-        let mut pt = POINT::default();
+        let mut pt = Point::default();
         if unsafe { GetCursorPos(&mut pt) } == 0 {
             return Ok(DropPasteResult {
                 pasted: false,
@@ -1256,27 +1238,27 @@ mod win32 {
             let _ = SetForegroundWindow(target_root);
         }
         let click_inputs = [
-            INPUT {
+            Input {
                 r#type: INPUT_MOUSE,
-                u: INPUT_UNION {
-                    mi: MOUSEINPUT {
+                u: InputUnion {
+                    mi: MouseInput {
                         dx: 0,
                         dy: 0,
                         mouse_data: 0,
-                        dw_flags: MOUSEEVENTF_LEFTDOWN,
+                        dw_flags: if swapped { 0x8 } else { MOUSEEVENTF_LEFTDOWN },
                         time: 0,
                         dw_extra_info: 0,
                     },
                 },
             },
-            INPUT {
+            Input {
                 r#type: INPUT_MOUSE,
-                u: INPUT_UNION {
-                    mi: MOUSEINPUT {
+                u: InputUnion {
+                    mi: MouseInput {
                         dx: 0,
                         dy: 0,
                         mouse_data: 0,
-                        dw_flags: MOUSEEVENTF_LEFTUP,
+                        dw_flags: if swapped { 0x10 } else { MOUSEEVENTF_LEFTUP },
                         time: 0,
                         dw_extra_info: 0,
                     },
@@ -1287,7 +1269,7 @@ mod win32 {
             SendInput(
                 click_inputs.len() as u32,
                 click_inputs.as_ptr(),
-                size_of::<INPUT>() as i32,
+                size_of::<Input>() as i32,
             );
         }
 
@@ -1310,13 +1292,16 @@ mod win32 {
 
         // Leave the caret after a separator so the next drop or typed text
         // cannot become part of the issue URL.
-        let utf16: Vec<u16> = url.encode_utf16().chain(std::iter::once(b' ' as u16)).collect();
+        let utf16: Vec<u16> = url
+            .encode_utf16()
+            .chain(std::iter::once(b' ' as u16))
+            .collect();
         let mut key_inputs = Vec::with_capacity(utf16.len() * 2);
         for code_unit in utf16 {
-            key_inputs.push(INPUT {
+            key_inputs.push(Input {
                 r#type: INPUT_KEYBOARD,
-                u: INPUT_UNION {
-                    ki: KEYBDINPUT {
+                u: InputUnion {
+                    ki: KeyboardInput {
                         w_vk: 0,
                         w_scan: code_unit,
                         dw_flags: KEYEVENTF_UNICODE,
@@ -1325,10 +1310,10 @@ mod win32 {
                     },
                 },
             });
-            key_inputs.push(INPUT {
+            key_inputs.push(Input {
                 r#type: INPUT_KEYBOARD,
-                u: INPUT_UNION {
-                    ki: KEYBDINPUT {
+                u: InputUnion {
+                    ki: KeyboardInput {
                         w_vk: 0,
                         w_scan: code_unit,
                         dw_flags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
@@ -1343,7 +1328,7 @@ mod win32 {
             SendInput(
                 key_inputs.len() as u32,
                 key_inputs.as_ptr(),
-                size_of::<INPUT>() as i32,
+                size_of::<Input>() as i32,
             )
         };
 
@@ -1381,12 +1366,12 @@ mod tests {
     #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
     #[test]
     fn win32_structs_match_abi_sizes() {
-        assert_eq!(std::mem::size_of::<super::win32::INPUT>(), 40);
-        assert_eq!(std::mem::size_of::<super::win32::RECT>(), 16);
-        assert_eq!(std::mem::size_of::<super::win32::SIZE>(), 8);
-        assert_eq!(std::mem::size_of::<super::win32::BLENDFUNCTION>(), 4);
-        assert_eq!(std::mem::size_of::<super::win32::BITMAPINFOHEADER>(), 40);
-        assert_eq!(std::mem::size_of::<super::win32::MSG>(), 48);
-        assert_eq!(std::mem::size_of::<super::win32::WNDCLASSEXW>(), 80);
+        assert_eq!(std::mem::size_of::<super::win32::Input>(), 40);
+        assert_eq!(std::mem::size_of::<super::win32::Rect>(), 16);
+        assert_eq!(std::mem::size_of::<super::win32::Size>(), 8);
+        assert_eq!(std::mem::size_of::<super::win32::BlendFunction>(), 4);
+        assert_eq!(std::mem::size_of::<super::win32::BitmapInfoHeader>(), 40);
+        assert_eq!(std::mem::size_of::<super::win32::Message>(), 48);
+        assert_eq!(std::mem::size_of::<super::win32::WindowClassEx>(), 80);
     }
 }

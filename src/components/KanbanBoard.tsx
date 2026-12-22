@@ -1,15 +1,13 @@
+import { useWorkspaceClock } from '../lib/useWorkspaceClock';
 import { ArrowRight, Bell } from 'lucide-react';
 import { isNewIssue } from '../lib/issueReads';
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { isIssueSnoozed, useWorkflow } from '../lib/workflow';
 import type { Issue } from '../lib/types';
 import { useBoardStore } from '../store/boardStore';
-import { CloseIssueModal } from './CloseIssueModal';
-import { ClosedIssuesDrawer } from './ClosedIssuesDrawer';
-import { HiddenIssuesDrawer } from './HiddenIssuesDrawer';
 import { KanbanColumn } from './KanbanColumn';
 import { PinnedBar } from './PinnedBar';
-import { ConnectionsView, SnoozedIssuesDrawer } from './Workflow';
+import { ConnectionsView } from './Workflow';
 import { useWorkspaceDnd } from './WorkspaceDnd';
 
 const EMPTY_ISSUES: Issue[] = [];
@@ -24,13 +22,7 @@ export function KanbanBoard() {
   const { activeIssueId, activeIssue, isDraggingOutside } = useWorkspaceDnd();
 
   const dragging = activeIssue !== null && !isDraggingOutside;
-  const [snoozeTick, setSnoozeTick] = useState(() => Date.now());
-
-  // Re-evaluate snoozed cards every 30s so expired snoozes automatically return to the board.
-  useEffect(() => {
-    const id = window.setInterval(() => setSnoozeTick(Date.now()), 30_000);
-    return () => window.clearInterval(id);
-  }, []);
+  const snoozeTick = useWorkspaceClock();
 
   const sortedColumns = useMemo(
     () => [...snapshot.columns].sort((a, b) => a.position - b.position),
@@ -128,12 +120,8 @@ export function KanbanBoard() {
           </div>
         </div>
 
-        <ClosedIssuesDrawer />
-        <HiddenIssuesDrawer />
-        <SnoozedIssuesDrawer />
       </div>
 
-      <CloseIssueModal />
     </>
   );
 }
