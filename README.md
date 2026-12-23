@@ -8,8 +8,8 @@ No coding tools or zip files needed:
 
 1. Open the [latest release page](https://github.com/ahmadzamir1403/kanbit/releases/latest).
 2. Under **Assets**, download the installer for your OS:
-   - **Windows:** **`Kanbit_0.9.1_x64-setup.exe`** *(recommended — adds Start Menu & Desktop shortcuts automatically)*, or **`Kanbit-windows-x64.exe`** for a single-file portable app.
-   - **macOS (Apple Silicon & Intel):** **`Kanbit_0.9.1_universal.dmg`** (drag `Kanbit.app` into **Applications**).
+   - **Windows:** **`Kanbit_0.9.2_x64-setup.exe`** *(recommended — adds Start Menu & Desktop shortcuts automatically)*, or **`Kanbit-windows-x64.exe`** for a single-file portable app.
+   - **macOS (Apple Silicon & Intel):** **`Kanbit_0.9.2_universal.dmg`** (drag `Kanbit.app` into **Applications**).
 3. Double-click to install and launch.
    - *Windows SmartScreen ("Windows protected your PC"):* click **More info**, then **Run anyway**.
    - *macOS Gatekeeper (first launch):* open Terminal once and run `xattr -cr /Applications/Kanbit.app`, or go to **System Settings → Privacy & Security → Open Anyway**.
@@ -31,7 +31,7 @@ The portable `Kanbit-windows-x64.exe` does not self-update. To receive automatic
 - **Adaptive columns** give active work more space. Empty columns expand when you drag a card over them.
 - **Pin and close** targets appear above the board during a drag. Closing an issue requires confirmation. Browse or reopen issues from the **Closed** drawer.
 - **Themes & custom backgrounds:** Switch between **Obsidian**, **Cyberpunk**, and **Nature** themes or set a custom wallpaper for the Today view.
-- **Mentions and transfers:** Type `@` in descriptions or comments to choose a person. Transfer an issue from the inspector, the card menu, the command palette, or by dragging it onto another repository group or a sidebar repository. Same-owner transfers move the issue itself; cross-owner moves create a copy, link both issues, and close the original after confirmation. Copied and externally dragged links include a trailing space for the next link.
+- **Mentions and transfers:** Type `@` in descriptions or comments to choose a person. Transfer an issue from the inspector, the card menu, the command palette, or by dragging it onto another repository group or a sidebar repository. Same-owner transfers move the issue itself; cross-owner moves create a copy, link both issues, and close the original after confirmation. On Windows, hold a card for 0.5 seconds until its outline turns cyan, then drag it outside Kanbit to paste its link. Quick drags stay inside the board. Copied and externally dragged links include a trailing space for the next link.
 - **Right-hand issue inspector:** Edit titles and Markdown descriptions inline, switch status columns, update labels and assignees, review sub-issues and linked PRs, and post comments. Expand the inspector for a wider reading view.
 - **Command palette (`Ctrl+K`):** Jump directly to any issue, filter by repository, switch themes, toggle display modes, or create a new issue from the keyboard.
 - **Interactive product walkthrough:** Click **Demo** in the sidebar or append `?mode=showcase` to open the choreographed Stageshow walkthrough.
@@ -85,10 +85,10 @@ The key is stored in the repository's `TAURI_SIGNING_PRIVATE_KEY` GitHub Actions
 
 ## Authentication
 
-Tokens are stored exclusively in the OS keyring (`Windows Credential Manager` on Windows, `Keychain` on macOS) and are never exposed to the React frontend. Supported sign-in flows inside **Settings**:
+Kanbit saves tokens in the OS keyring (`Windows Credential Manager` on Windows, `Keychain` on macOS). Supported sign-in flows inside **Settings**:
 
-1. **GitHub CLI import:** Reads your active token from `gh auth token`.
-2. **Personal Access Token:** Paste a fine-grained or classic PAT with `repo`, `read:org`, and `project` scopes.
+1. **GitHub CLI import:** Install [GitHub CLI](https://cli.github.com/) and run `gh auth login` in a terminal if needed. Select **Import gh auth token** in Settings to keep the token off screen. To copy it manually, run `gh auth token`, paste the output into **GitHub token** and select **Save token**.
+2. **Personal Access Token:** For a [fine-grained token](https://github.com/settings/personal-access-tokens/new), select the owner and repositories, allow Issues read/write and add organization Projects read/write if needed. For multiple owners or personal Projects, use a classic token with `repo`, `read:org` and, for Projects, `project`.
 3. **GitHub OAuth Device Flow:** Authorize in the browser with an 8-character code.
 
 ## Project Layout

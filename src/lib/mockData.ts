@@ -892,6 +892,7 @@ export const MOCK_SYNC_CONFIG: SyncConfig = {
   mode: 'hybrid',
   activeProjectId: 'proj-utopia-q4',
   pollIntervalSecs: 45,
+  trackingMode: 'explicit',
   trackedRepoIds: [
     'repo-sales-module',
     'repo-ops-dev',

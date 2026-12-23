@@ -23,6 +23,61 @@ fn count(n: u32) -> String {
     }
 }
 
+const HEADER: u32 = 0x131923;
+const BADGE: u32 = 0x443723;
+
+fn mix_rgb(a: u32, b: u32, weight: u32) -> u32 {
+    let blend = |mask| (((a & mask) * (256 - weight) + (b & mask) * weight) >> 8) & mask;
+    blend(0xff00ff) | blend(0xff00)
+}
+
+// Signed distances in logical pixels keep the small glyphs smooth at fractional DPI.
+fn pill_pixel(x: f64, y: f64, scale: f64, new: bool, status: u32) -> u32 {
+    let paint = |d: f64, color| {
+        mix_rgb(
+            HEADER,
+            color,
+            ((0.5 - d * scale).clamp(0., 1.) * 256.) as u32,
+        )
+    };
+    let y = y - 20.;
+    if x < 38. {
+        let u = (x - 24.).abs();
+        let v = y.abs();
+        // Faceted Kanbit diamond.
+        return paint(
+            (u + v - 8.5) * std::f64::consts::FRAC_1_SQRT_2,
+            if y < 0. { AQUA } else { 0x36bcd8 },
+        );
+    }
+    if x < 50. {
+        return paint(((x - 44.).abs() - 0.5).max(y.abs() - 8.), 0x354050);
+    }
+    let person = if new { 64. } else { 80. };
+    let mail = if new { 129. } else { 166. };
+    if (x - person).abs() < 10. {
+        let u = x - person;
+        let head = (u.hypot(y + 3.6) - 3.1).abs();
+        let shoulders = ((u.hypot(y - 7.8) - 6.2).abs()).max(y - 6.5);
+        return paint(head.min(shoulders) - 0.85, 0xb8c9df);
+    }
+    if (x - mail).abs() < 10. {
+        let u = (x - mail).abs();
+        let edge = (u - 5.).max(0.).hypot((y.abs() - 3.).max(0.)) - 2.;
+        let flap = ((y - 1. + 0.7 * u).abs() * 0.82).max(u - 6.5);
+        return paint(edge.abs().min(flap) - 0.8, 0xb8c9df);
+    }
+    if new && (x - 209.).abs() < 27. {
+        return paint(((x - 209.).abs() - 13.).max(0.).hypot(y) - 11., BADGE);
+    }
+    let dot = (x - 249.).hypot(y);
+    if dot < 5. {
+        paint(dot - 3.7, status)
+    } else {
+        paint(dot - 7., mix_rgb(HEADER, status, 35))
+    }
+}
+
 // Keep one top-down BGRA DIB and its original pixels. Each reveal reuses the
 // text and gradient, changing only the crop and the rounded lower edge.
 pub(super) struct Surface {
@@ -32,6 +87,7 @@ pub(super) struct Surface {
     old: HGDIOBJ,
     bits: *mut u32,
     source: Vec<u32>,
+    compact: Vec<u32>,
     width: i32,
     pub scale: f64,
 }
@@ -110,6 +166,7 @@ impl Surface {
             old,
             bits: data.cast(),
             source,
+            compact: Vec::new(),
             width,
             scale,
         })
@@ -155,17 +212,48 @@ impl Surface {
             Sync::Error => ("Failed", 0xff8787, "Sync failed".into()),
         };
         let has_new = s.new_count > 0;
+        let badge = if s.new_count > 99 {
+            "99+".to_string()
+        } else {
+            format!("+{}", s.new_count)
+        };
+        let header_len = (self.px(44) * self.width) as usize;
+        let compact = std::slice::from_raw_parts_mut(self.bits, header_len);
+        for (i, pixel) in compact.iter_mut().enumerate() {
+            let x = ((i as i32 % self.width) as f64 + 0.5) / self.scale
+                - (480 - PILL_WIDTH) as f64 / 2.;
+            let y = ((i as i32 / self.width) as f64 + 0.5) / self.scale;
+            *pixel = pill_pixel(x, y, self.scale, has_new, color);
+        }
+        let (assigned, unread) = if has_new { (181, 246) } else { (197, 283) };
+        for (left, n) in [(assigned, s.assigned), (unread, s.unread)] {
+            self.label(
+                &count(n),
+                [left, 0, left + 40, PILL_HEIGHT],
+                14,
+                WHITE,
+                DT_LEFT,
+            );
+        }
+        if has_new {
+            self.label(&badge, [289, 0, 337, PILL_HEIGHT], 13, GOLD, DT_CENTER);
+        }
+        GdiFlush();
+        self.compact = std::slice::from_raw_parts(self.bits, header_len).to_vec();
+
         let pixels = std::slice::from_raw_parts_mut(self.bits, self.source.len());
         for (i, pixel) in pixels.iter_mut().enumerate() {
             let x = (i as i32 % self.width) as f64 / self.scale;
             let y = (i as i32 / self.width) as f64 / self.scale;
             let gradient = (12. * (1. - y / MAX_HEIGHT as f64)).round() as u32;
-            *pixel = if (x - 68.).abs() + (y - 22.).abs() < 6. {
+            *pixel = if (x - 28.).abs() + (y - 22.).abs() < 8. {
                 AQUA
-            } else if (x - 364.).powi(2) + (y - 22.).powi(2) < 11. {
+            } else if (x - 391.).powi(2) + (y - 22.).powi(2) < 11. {
                 color
-            } else if has_new && (x - 321.).abs() < 28. && (y - 22.).abs() < 11. {
-                0x443723
+            } else if has_new && ((x - 337.).abs() - 22.).max(0.).hypot(y - 22.) < 11. {
+                BADGE
+            } else if y < 44. {
+                HEADER
             } else if (44. ..45.).contains(&y) && (18. ..462.).contains(&x) {
                 0x304153
             } else if y >= 88.
@@ -178,11 +266,11 @@ impl Surface {
                 0x0b111d + gradient * 0x010102
             };
         }
-        self.label("Kanbit", [79, 0, 133, 44], 15, WHITE, DT_LEFT);
+        self.label("Kanbit", [43, 0, 101, 44], 15, WHITE, DT_LEFT);
         let ranges = if has_new {
-            [(127, 214), (214, 291)]
+            [(102, 207), (207, 300)]
         } else {
-            [(140, 236), (236, 342)]
+            [(106, 238), (238, 368)]
         };
         for ((left, right), (n, name)) in ranges
             .into_iter()
@@ -197,14 +285,15 @@ impl Surface {
             );
         }
         if has_new {
-            let badge = if s.new_count > 99 {
-                "99+ New".to_string()
-            } else {
-                format!("+{} New", s.new_count)
-            };
-            self.label(&badge, [292, 0, 350, 44], 12, GOLD, DT_CENTER);
+            self.label(
+                &format!("{badge} New"),
+                [304, 0, 370, 44],
+                12,
+                GOLD,
+                DT_CENTER,
+            );
         }
-        self.label(status, [373, 0, 428, 44], 13, color, DT_LEFT);
+        self.label(status, [401, 0, 464, 44], 13, color, DT_LEFT);
         self.label(&detail, [22, 45, 320, 88], 14, color, DT_LEFT);
         self.label("Restore  \u{2193}", [320, 45, 458, 88], 13, MUTED, DT_RIGHT);
         for (index, issue) in s.rows.iter().take(3).enumerate() {
@@ -254,68 +343,7 @@ impl Surface {
         {
             return;
         }
-        let x0 = (self.width - width) / 2;
-        let radius = self.px(16).min(height);
-        let pixels = std::slice::from_raw_parts_mut(self.bits, self.source.len());
-        // Keep the HWND and text at fixed physical coordinates. Transparent
-        // pixels outside the animated outline pass pointer events through.
-        pixels.fill(0);
-        let stride = self.width as usize;
-        let header = self.px(44);
-        for y in 0..height {
-            let start = (y * self.width + x0) as usize;
-            let range = start..start + width as usize;
-            if y < header {
-                pixels[range.clone()].copy_from_slice(&self.source[range]);
-            } else {
-                let (begin, end) = if y < self.px(88) {
-                    (145, 205)
-                } else {
-                    (194, 255)
-                };
-                let mix = ((reveal as i32 - begin) * 256 / (end - begin)).clamp(0, 256) as u32;
-                let src = &self.source[range.clone()];
-                let dst = &mut pixels[range];
-                match mix {
-                    0 => dst.fill(0xff131b2b),
-                    256 => dst.copy_from_slice(src),
-                    _ => {
-                        for (out, &c) in dst.iter_mut().zip(src) {
-                            let blend = |mask: u32| {
-                                (((c & mask) * mix + (0x131b2b & mask) * (256 - mix)) >> 8) & mask
-                            };
-                            *out = 0xff000000 | blend(0xff00ff) | blend(0xff00);
-                        }
-                    }
-                }
-            }
-        }
-        for y in height - radius..height {
-            let row = (y * self.width + x0) as usize;
-            for x in 0..radius {
-                let d = ((radius - x) as f64 - 0.5).hypot((y - height + radius) as f64 + 0.5);
-                let a = (255. * (radius as f64 + 0.5 - d).clamp(0., 1.)) as u32;
-                for idx in [row + x as usize, row + (width - 1 - x) as usize] {
-                    let c = pixels[idx];
-                    pixels[idx] = (a << 24)
-                        | ((((c >> 16 & 255) * a / 255) << 16) | ((c & 255) * a / 255))
-                        | (((c & 0xff00) * a / 255) & 0xff00);
-                }
-            }
-        }
-        let start = ((height - 1) * self.width + x0 + radius) as usize;
-        pixels[start..start + (width - 2 * radius) as usize].fill(0xff385672);
-        if glow > 0 {
-            let accent = 0xff473922 + (glow as u32) * 0x020100;
-            for y in self.px(11)..self.px(33) {
-                for x in self.px(293)..self.px(349) {
-                    let p = &mut pixels[(y * self.width + x) as usize];
-                    if *p == 0xff443723 {
-                        *p = accent;
-                    }
-                }
-            }
-        }
+        self.compose(width, height, reveal, glow);
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as _,
             BlendFlags: 0,
@@ -332,7 +360,7 @@ impl Surface {
             &pos,
             &SIZE {
                 cx: self.width,
-                cy: (self.source.len() / stride) as i32,
+                cy: (self.source.len() / self.width as usize) as i32,
             },
             self.dc,
             &POINT::default(),
@@ -341,11 +369,125 @@ impl Surface {
             ULW_ALPHA,
         );
     }
+
+    unsafe fn compose(&mut self, width: i32, height: i32, reveal: u8, glow: u8) {
+        let x0 = (self.width - width) / 2;
+        let radius = self.px(20).min(height / 2);
+        let pixels = std::slice::from_raw_parts_mut(self.bits, self.source.len());
+        // Keep the HWND and text at fixed physical coordinates. Transparent
+        // pixels outside the animated outline pass pointer events through.
+        pixels.fill(0);
+        let header = self.px(44);
+        for y in 0..height {
+            let start = (y * self.width + x0) as usize;
+            let range = start..start + width as usize;
+            if y < header {
+                let weight = ((reveal as i32 - 110) * 256 / 74).clamp(0, 256) as u32;
+                for j in range {
+                    pixels[j] = 0xff000000 | mix_rgb(self.compact[j], self.source[j], weight);
+                }
+            } else {
+                let (begin, end) = if y < self.px(88) {
+                    (145, 205)
+                } else {
+                    (194, 255)
+                };
+                let mix = ((reveal as i32 - begin) * 256 / (end - begin)).clamp(0, 256) as u32;
+                let src = &self.source[range.clone()];
+                let dst = &mut pixels[range];
+                match mix {
+                    0 => dst.fill(0xff131b2b),
+                    256 => dst.copy_from_slice(src),
+                    _ => {
+                        for (out, &c) in dst.iter_mut().zip(src) {
+                            *out = 0xff000000 | mix_rgb(0x131b2b, c, mix);
+                        }
+                    }
+                }
+            }
+        }
+        // Round the top as well when collapsed, easing into the screen edge on hover.
+        let top_radius = ((1. - reveal as f64 / 255.) * radius as f64).round() as i32;
+        for (r, top) in [(radius, false), (top_radius, true)] {
+            for dy in 0..r {
+                let y = if top { dy } else { height - 1 - dy };
+                let row = (y * self.width + x0) as usize;
+                for x in 0..r {
+                    let d = ((r - x) as f64 - 0.5).hypot((r - dy) as f64 - 0.5);
+                    let a = (255. * (r as f64 + 0.5 - d).clamp(0., 1.)) as u32;
+                    for idx in [row + x as usize, row + (width - 1 - x) as usize] {
+                        let c = if d > r as f64 - 1. {
+                            0x334052
+                        } else {
+                            pixels[idx]
+                        };
+                        pixels[idx] = (a << 24)
+                            | ((((c >> 16 & 255) * a / 255) << 16) | ((c & 255) * a / 255))
+                            | (((c & 0xff00) * a / 255) & 0xff00);
+                    }
+                }
+            }
+        }
+        if top_radius > 0 {
+            let start = (x0 + top_radius) as usize;
+            pixels[start..start + (width - 2 * top_radius) as usize].fill(0xff334052);
+        }
+        let start = ((height - 1) * self.width + x0 + radius) as usize;
+        pixels[start..start + (width - 2 * radius) as usize].fill(0xff334052);
+        if glow > 0 {
+            let accent = 0xff473922 + (glow as u32) * 0x020100;
+            for y in self.px(11)..self.px(33) {
+                for x in self.px(289)..self.px(370) {
+                    let p = &mut pixels[(y * self.width + x) as usize];
+                    if *p == 0xff443723 {
+                        *p = accent;
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn compact_and_expanded_frames() {
+        unsafe {
+            for scale in [1., 1.25, 1.5, 2.] {
+                let mut surface = Surface::new(scale).unwrap();
+                for (new_count, sync) in [
+                    (0, Sync::Idle),
+                    (4, Sync::Syncing),
+                    (100, Sync::Warning),
+                    (1, Sync::Error),
+                ] {
+                    let summary = Summary {
+                        assigned: if new_count == 100 { 1000 } else { 13 },
+                        unread: if new_count == 100 { 1000 } else { 0 },
+                        new_count,
+                        sync,
+                        ..Default::default()
+                    };
+                    surface.paint(&summary, 0);
+                    for reveal in [0, 128, 255] {
+                        let (w, h) = dimensions(scale, reveal as f64 / 255., 0);
+                        surface.compose(w, h, reveal, 0);
+                        let pixels = std::slice::from_raw_parts(surface.bits, surface.source.len());
+                        let center = surface.width as usize / 2;
+                        assert_eq!(pixels[center] >> 24, 255);
+                        assert_eq!(pixels[(h * surface.width) as usize + center], 0);
+                        if reveal == 0 {
+                            assert_eq!(pixels[center - w as usize / 2], 0);
+                            let badge = pixels.contains(&(BADGE | 0xff000000));
+                            assert_eq!(badge, new_count > 0);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn relative_times_and_large_counts() {
         assert_eq!(age(0, 100), "just now");

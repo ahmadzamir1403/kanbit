@@ -72,14 +72,16 @@ unsafe extern "system" fn handler(
     .unwrap_or_else(|_| DefSubclassProc(hwnd, msg, w, l))
 }
 
+const PILL_WIDTH: i32 = 272;
+const PILL_HEIGHT: i32 = 40;
 const MAX_HEIGHT: i32 = 288;
 fn dimensions(scale: f64, progress: f64, rows: usize) -> (i32, i32) {
     let p = (progress / 0.82).min(1.);
     let t = p * p * (3. - 2. * p);
     let height = 96. + 64. * rows.min(3) as f64;
     (
-        ((392. + 88. * t) * scale).round() as i32,
-        ((44. + (height - 44.) * t) * scale).round() as i32,
+        ((PILL_WIDTH as f64 + (480 - PILL_WIDTH) as f64 * t) * scale).round() as i32,
+        ((PILL_HEIGHT as f64 + (height - PILL_HEIGHT as f64) * t) * scale).round() as i32,
     )
 }
 
@@ -314,7 +316,7 @@ impl Peek {
         for i in 1..=17 {
             self.update_at(main, screen, 1.05 + i as f64 / 60., inside, summary.clone());
             let h = size(self).1;
-            assert!(h >= previous && h - previous <= (6. * scale).ceil() as i32);
+            assert!(h >= previous && h - previous <= (7. * scale).ceil() as i32);
             previous = h;
         }
         assert_eq!(self.progress, 1.);
@@ -371,7 +373,15 @@ mod tests {
     use super::*;
     #[test]
     fn size_tracks_dpi_and_new_issues() {
-        assert_eq!(dimensions(1., 0., 3), (392, 44));
+        for (scale, size) in [
+            (1., (272, 40)),
+            (1.25, (340, 50)),
+            (1.5, (408, 60)),
+            (2., (544, 80)),
+        ] {
+            assert_eq!(dimensions(scale, 0., 3), size);
+            assert_eq!(dimensions(scale, 0., 0), size);
+        }
         assert_eq!(dimensions(1.5, 1., 0), (720, 144));
         assert_eq!(dimensions(1.5, 1., 1), (720, 240));
     }

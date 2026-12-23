@@ -380,3 +380,45 @@
 
 @font-face { font-family: Inter; font-style: normal; font-weight: 100 900; font-display: swap; src: url('@fontsource-variable/inter/files/inter-latin-wght-normal.woff2') format('woff2'); }
 @font-face { font-family: 'JetBrains Mono'; font-style: normal; font-weight: 100 800; font-display: swap; src: url('@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2') format('woff2'); }
+
+
+.issue-hold {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: 9px;
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* Equal percentage insets keep the wave centered on cards of any aspect ratio. */
+.issue-hold::before {
+  content: '';
+  position: absolute;
+  inset: calc((1 - var(--progress)) * 50%);
+  border-radius: calc(9px + (1 - var(--progress)) * 46%);
+  background: rgb(34 211 238 / 6%);
+  box-shadow:
+    inset 0 0 0 2px rgb(134 239 255 / 70%),
+    inset 0 0 20px 3px rgb(34 211 238 / 24%),
+    0 0 14px 2px rgb(34 211 238 / 22%);
+  filter: blur(calc((1 - var(--progress)) * 5px));
+  opacity: min(1, var(--progress) * 5);
+}
+
+[data-external-preview][data-issue-id],
+[data-external-preview] [data-issue-id] {
+  border-radius: 9px;
+  outline: 2px solid #67e8f9;
+  outline-offset: -2px;
+  box-shadow: 0 0 14px rgb(34 211 238 / 22%);
+}
+
+body:has([data-external-drag]) :is([data-board-scroll], [data-column-scroll]) {
+  overflow: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .issue-hold { background: rgb(34 211 238 / 7%); }
+  .issue-hold::before { content: none; }
+}

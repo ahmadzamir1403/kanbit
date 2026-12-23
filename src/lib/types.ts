@@ -187,6 +187,7 @@ export interface SyncConfig {
   mode: SyncMode;
   activeProjectId: string | null;
   pollIntervalSecs: number;
+  trackingMode: 'automatic' | 'explicit';
   trackedRepoIds: string[];
 }
 

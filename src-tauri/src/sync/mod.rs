@@ -269,6 +269,17 @@ impl SyncEngine {
             .drain_outbox(backend.as_ref(), &token, &config, app)
             .await?;
 
+        // A deliberate empty selection pauses pulls, including Projects and mentions.
+        // Never reconcile an empty response against cached project memberships.
+        if config.tracking_paused() {
+            return Ok(SyncReport {
+                outbox_processed: processed_outbox,
+                synced_at: Utc::now().to_rfc3339(),
+                rate_limit_remaining: self.github.rate_limit().remaining,
+                ..Default::default()
+            });
+        }
+
         // 2. Refresh board columns.
         let columns = backend.fetch_columns().await?;
         self.db.with_conn(|conn| {
@@ -330,7 +341,7 @@ impl SyncEngine {
         let synced_repos = batch.synced_repos;
 
         self.db.transaction(|conn| {
-            for repo in &batch.repositories {queries::upsert_repository(conn,repo,None)?;}
+            queries::upsert_repositories_in_tx(conn, &batch.repositories)?;
             queries::upsert_issues_in_tx(conn,&batch.issues)?;
             if matches!(config.mode,SyncMode::ProjectsV2 | SyncMode::Hybrid) {
                 if let Some(pid)=config.active_project_id.as_deref(){

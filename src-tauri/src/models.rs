@@ -317,6 +317,14 @@ pub struct RepoSyncProgressEvent {
     pub issues_count: Option<usize>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TrackingMode {
+    #[default]
+    Automatic,
+    Explicit,
+}
+
 /// User-configured sync settings persisted in `app_settings`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -324,7 +332,15 @@ pub struct SyncConfig {
     pub mode: SyncMode,
     pub active_project_id: Option<String>,
     pub poll_interval_secs: u64,
+    #[serde(default)]
+    pub tracking_mode: TrackingMode,
     pub tracked_repo_ids: Vec<String>,
+}
+
+impl SyncConfig {
+    pub fn tracking_paused(&self) -> bool {
+        self.tracking_mode == TrackingMode::Explicit && self.tracked_repo_ids.is_empty()
+    }
 }
 
 impl Default for SyncConfig {
@@ -333,6 +349,7 @@ impl Default for SyncConfig {
             mode: SyncMode::Labels,
             active_project_id: None,
             poll_interval_secs: 45,
+            tracking_mode: TrackingMode::Automatic,
             tracked_repo_ids: Vec::new(),
         }
     }
