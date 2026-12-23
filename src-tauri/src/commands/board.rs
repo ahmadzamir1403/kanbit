@@ -125,6 +125,9 @@ pub async fn get_recently_closed_issues(
 
     let (target_repos, columns) = state.db.with_conn(|conn| {
         let sync_config = queries::load_sync_config(conn)?;
+        if sync_config.tracking_paused() {
+            return Ok((Vec::new(), Vec::new()));
+        }
         let board_id = queries::active_board_id(&sync_config);
         let mut cols = queries::list_columns_for_board(conn, board_id)?;
         if cols.is_empty() && board_id != DEFAULT_LABEL_BOARD_ID {

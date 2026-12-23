@@ -37,7 +37,7 @@ export function isTauriRuntime(): boolean {
 const preview = isTauriRuntime() ? null : await import('./mockData');
 export const initialSnapshot: BoardSnapshot = preview?.createInitialMockSnapshot() ?? {
   issues: [], columns: [], repositories: [], projects: [], pinnedIssueIds: [], currentUser: null,
-  syncConfig: { mode: 'labels', activeProjectId: null, pollIntervalSecs: 60, trackedRepoIds: [] },
+  syncConfig: { mode: 'labels', activeProjectId: null, pollIntervalSecs: 60, trackingMode: 'automatic', trackedRepoIds: [] },
   syncStatus: { state: 'idle', message: null, lastSyncedAt: null, rateLimitRemaining: null, rateLimitTotal: null },
   viewCounts: { board: 0, myIssues: 0, assigned: 0, mentions: 0 },
 };
@@ -352,6 +352,12 @@ export async function setSyncConfig(config: SyncConfig): Promise<void> {
     ...config,
     trackedRepoIds: [...config.trackedRepoIds],
   };
+  if (config.trackingMode === 'explicit' || config.trackedRepoIds.length) {
+    const tracked = new Set(config.trackedRepoIds);
+    mockSnapshot.repositories = mockSnapshot.repositories.map(repo => ({
+      ...repo, isHidden: !tracked.has(repo.id),
+    }));
+  }
   mockSnapshot.projects = mockSnapshot.projects.map((p) => ({
     ...p,
     isActive: p.id === config.activeProjectId,
@@ -607,6 +613,8 @@ export async function getRecentlyClosedIssues(
   if (isTauriRuntime()) {
     return invoke<Issue[]>('get_recently_closed_issues', { repoIds, limit });
   }
+  const config = mockSnapshot.syncConfig;
+  if (config.trackingMode === 'explicit' && !config.trackedRepoIds.length) return [];
   const clampedLimit = Math.min(100, Math.max(1, Math.floor(limit || 50)));
   const hiddenIds = new Set(
     mockSnapshot.repositories.filter((r) => r.isHidden).map((r) => r.id),

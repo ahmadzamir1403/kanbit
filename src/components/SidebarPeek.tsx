@@ -1,6 +1,7 @@
 import { useDndContext } from '@dnd-kit/core';
 ﻿import { useEffect, useRef, useState } from 'react';
 import { Sidebar } from './Sidebar';
+import { useWorkspaceDnd } from './WorkspaceDnd';
 import { useBoardStore } from '../store/boardStore';
 
 export function SidebarPeek({ todayCount }: { todayCount: number }) {
@@ -10,7 +11,8 @@ export function SidebarPeek({ todayCount }: { todayCount: number }) {
     measureDroppableContainers([]);
   }, [visible, measureDroppableContainers]);
   const root = useRef<HTMLDivElement>(null);
-  const blocked = useBoardStore(s => s.isSettingsModalOpen || s.isCommandPaletteOpen || s.isCreateModalOpen || s.previewIdle);
+  const { isExternalDrag } = useWorkspaceDnd();
+  const blocked = useBoardStore(s => s.isSettingsModalOpen || s.isCommandPaletteOpen || s.isCreateModalOpen || s.previewIdle) || isExternalDrag;
   useEffect(() => {
     if (blocked) { setVisible(false); return; }
     let timer: number | undefined;

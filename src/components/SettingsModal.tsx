@@ -157,13 +157,13 @@ export function SettingsModal() {
   }, [isOpen, closeSettingsModal]);
 
   const effectiveTrackedSet = useMemo(() => {
-    if (draftConfig.trackedRepoIds.length > 0) {
+    if (draftConfig.trackingMode === 'explicit' || draftConfig.trackedRepoIds.length > 0) {
       return new Set(draftConfig.trackedRepoIds);
     }
     return new Set(
       snapshot.repositories.filter((r) => !r.isHidden).map((r) => r.id),
     );
-  }, [draftConfig.trackedRepoIds, snapshot.repositories]);
+  }, [draftConfig.trackingMode, draftConfig.trackedRepoIds, snapshot.repositories]);
 
   const groupedRepos = useMemo(() => {
     const query = repoSearch.trim().toLowerCase();
@@ -237,37 +237,17 @@ export function SettingsModal() {
     }
   };
 
-  const toggleTrackedRepo = (repoId: string) => {
-    setDraftConfig((prev) => {
-      const base =
-        prev.trackedRepoIds.length > 0
-          ? prev.trackedRepoIds
-          : snapshot.repositories.filter((r) => !r.isHidden).map((r) => r.id);
-      const exists = base.includes(repoId);
-      return {
-        ...prev,
-        trackedRepoIds: exists
-          ? base.filter((id) => id !== repoId)
-          : [...base, repoId],
-      };
-    });
+  const selectTracked = (ids: string[]) => {
+    setDraftConfig(prev => ({ ...prev, trackingMode: 'explicit', trackedRepoIds: ids }));
   };
 
   const toggleOrgRepos = (repos: Repository[], selectAll: boolean) => {
-    const orgIds = new Set(repos.map((r) => r.id));
-    setDraftConfig((prev) => {
-      const base =
-        prev.trackedRepoIds.length > 0
-          ? prev.trackedRepoIds
-          : snapshot.repositories.filter((r) => !r.isHidden).map((r) => r.id);
-      const next = selectAll
-        ? Array.from(new Set([...base, ...repos.map((r) => r.id)]))
-        : base.filter((id) => !orgIds.has(id));
-      return {
-        ...prev,
-        trackedRepoIds: next,
-      };
-    });
+    const next = new Set(effectiveTrackedSet);
+    for (const repo of repos) {
+      if (selectAll) next.add(repo.id);
+      else next.delete(repo.id);
+    }
+    selectTracked([...next]);
   };
 
   const handleSaveConfig = async () => {
@@ -462,10 +442,34 @@ export function SettingsModal() {
               </div>
             )}
 
+            <details className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2 text-[13px] text-[var(--text-secondary)]">
+              <summary className="cursor-pointer font-medium text-[var(--accent-hover)]">
+                How to get a token
+              </summary>
+              <ol className="mt-2 list-decimal space-y-1.5 pl-5 leading-5 [&_code]:select-all [&_code]:rounded [&_code]:bg-[var(--bg-surface-elevated)] [&_code]:px-1 [&_code]:text-[var(--text-primary)]">
+                <li>
+                  Install{' '}
+                  <button
+                    type="button"
+                    className="inline-flex items-center gap-1 font-medium text-[var(--accent-hover)] hover:underline"
+                    onClick={() => void openExternalUrl('https://cli.github.com/')}
+                  >
+                    GitHub CLI <ExternalLink aria-hidden="true" className="h-3 w-3" />
+                  </button>
+                  {' '}if needed.
+                </li>
+                <li>Open a terminal. If you need to sign in, run <code>gh auth login</code>.</li>
+                <li>Run <code>gh auth token</code>, paste the result below and select <strong>Save token</strong>.</li>
+              </ol>
+              <p className="mt-2 text-[12px] leading-5 text-[var(--text-muted)]">
+                To keep the token off screen, use <strong>Import gh auth token</strong> above after signing in.
+              </p>
+            </details>
+
             {/* Personal Access Token Form */}
             <form onSubmit={(e) => void handleSavePat(e)} className="space-y-1.5">
               <label htmlFor="settings-pat-input" className="block text-[var(--text-secondary)]">
-                Personal Access Token (stored in OS Credential Manager / Keychain)
+                GitHub token
               </label>
               <div className="flex items-center gap-2">
                 <input
@@ -473,7 +477,7 @@ export function SettingsModal() {
                   type="password"
                   value={patInput}
                   onChange={(e) => setPatInput(e.target.value)}
-                  placeholder="github_pat_... or ghp_..."
+                  placeholder="Paste your token"
                   autoComplete="off"
                   className="h-8 min-w-0 flex-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 font-mono text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none ui-transition-colors"
                 />
@@ -750,7 +754,7 @@ export function SettingsModal() {
                   Drag issue outside window to paste link
                 </span>
                 <p className="mt-0.5 text-[13px] leading-snug text-[var(--text-muted)]">
-                  Drag any issue card out of Kanbit and drop it onto Orca, a terminal, or an editor to paste its GitHub URL directly without touching your clipboard.
+                  Hold a card for 0.5 seconds, then drag it outside Kanbit to paste its GitHub link.
                 </p>
               </div>
               <input
@@ -923,6 +927,22 @@ export function SettingsModal() {
               </button>
             </div>
 
+            {snapshot.repositories.length > 0 && (
+              <div className="flex items-center gap-4 text-[13px]">
+                <button type="button" className="font-medium text-[var(--accent-hover)] hover:underline"
+                  onClick={() => selectTracked(snapshot.repositories.map(repo => repo.id))}>
+                  Select all
+                </button>
+                <button type="button" className="font-medium text-[var(--accent-hover)] hover:underline"
+                  onClick={() => selectTracked([])}>
+                  Clear all
+                </button>
+                {draftConfig.trackingMode === 'explicit' && !effectiveTrackedSet.size && (
+                  <span className="text-[var(--text-muted)]">Issue sync paused</span>
+                )}
+              </div>
+            )}
+
             {snapshot.repositories.length > 8 && (
               <div className="relative flex items-center">
                 <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[var(--text-muted)]" />
@@ -996,7 +1016,7 @@ export function SettingsModal() {
                                   <input
                                     type="checkbox"
                                     checked={isTracked}
-                                    onChange={() => toggleTrackedRepo(repo.id)}
+                                    onChange={() => toggleOrgRepos([repo], !isTracked)}
                                     className="h-4 w-4 rounded accent-[var(--accent)]"
                                   />
                                   <span className="truncate">

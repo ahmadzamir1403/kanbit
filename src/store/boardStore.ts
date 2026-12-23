@@ -1129,7 +1129,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
       r.id === repoId ? { ...r, isHidden: nextHidden } : r,
     );
     const baseTracked =
-      snapshot.syncConfig.trackedRepoIds.length > 0
+      snapshot.syncConfig.trackingMode === 'explicit' || snapshot.syncConfig.trackedRepoIds.length > 0
         ? snapshot.syncConfig.trackedRepoIds
         : snapshot.repositories.filter((r) => !r.isHidden).map((r) => r.id);
     const nextTracked = nextHidden
@@ -1142,6 +1142,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
         repositories: nextRepos,
         syncConfig: {
           ...snapshot.syncConfig,
+          trackingMode: 'explicit',
           trackedRepoIds: nextTracked,
         },
       },
@@ -1154,6 +1155,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
     try {
       await api.setSyncConfig({
         ...snapshot.syncConfig,
+        trackingMode: 'explicit',
         trackedRepoIds: nextTracked,
       });
       await get().refreshSnapshot();

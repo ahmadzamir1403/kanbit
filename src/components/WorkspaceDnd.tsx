@@ -40,11 +40,98 @@ import { useBoardStore } from '../store/boardStore';
 import { IssueRow } from './IssueRow';
 import { RepoGroupCard } from './RepoGroupCard';
 
+const externalPresses = new WeakSet<Event>();
+const HOLD_MS = 500;
+const HOLD_FEEDBACK_DELAY_MS = 80;
+const DRAG_DISTANCE = 6;
+
+type PointerProps = ConstructorParameters<typeof PointerSensor>[0];
+
+// Use the same pointer-down deadline for the light spreading across the card
+// and for arming the drag, even when a frame is delayed.
+function showHoldProgress(card: HTMLElement, deadline: number) {
+  card.dataset.holding = '';
+  const layer = document.createElement('div');
+  layer.className = 'issue-hold';
+  layer.setAttribute('aria-hidden', 'true');
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let frame = 0;
+  const update = () => {
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) {
+      layer.remove();
+      card.dataset.externalDrag = '';
+      card.dataset.externalPreview = '';
+      return;
+    }
+    if (!reduced) layer.style.setProperty('--progress', String(1 - remaining / (HOLD_MS - HOLD_FEEDBACK_DELAY_MS)));
+    frame = requestAnimationFrame(update);
+  };
+
+  // Avoid flashing the effect on a click or quick board drag.
+  const timer = window.setTimeout(() => {
+    card.append(layer);
+    update();
+  }, HOLD_FEEDBACK_DELAY_MS);
+  return () => {
+    clearTimeout(timer);
+    cancelAnimationFrame(frame);
+    layer.remove();
+    delete card.dataset.holding;
+    delete card.dataset.externalDrag;
+    delete card.dataset.externalPreview;
+  };
+}
+
+// Let dnd-kit own the pointer lifecycle, including release, Escape and click suppression.
+class IssuePointerSensor extends PointerSensor {
+  constructor(props: PointerProps) {
+    const { activeNode, event } = props;
+    const card = activeNode.node.current;
+    const data = activeNode.data.current;
+    if (!card || !(event instanceof PointerEvent) || data?.type !== 'issue' ||
+        !data.issue?.htmlUrl || !useBoardStore.getState().dragOutsideToPasteLink) {
+      super({ ...props, options: { activationConstraint: { distance: DRAG_DISTANCE } } });
+      return;
+    }
+
+    const deadline = event.timeStamp + HOLD_MS;
+    const clear = showHoldProgress(card, deadline);
+    // Keep the original card in place until the user moves. Measuring every
+    // droppable on the board must not delay the ready outline.
+    super({
+      ...props,
+      options: { activationConstraint: { distance: DRAG_DISTANCE } },
+      onAbort(id) {
+        // A stationary hold released without dragging must not open the issue.
+        if (performance.now() >= deadline) {
+          const suppress = (e: MouseEvent) => e.stopPropagation();
+          card.addEventListener('click', suppress, { capture: true, once: true });
+          setTimeout(() => card.removeEventListener('click', suppress, true), 100);
+        }
+        clear();
+        props.onAbort(id);
+      },
+      onStart(point) {
+        const ready = performance.now() >= deadline;
+        clear();
+        // Keep pointerup observable even when a quick drag exits the WebView.
+        if (card.isConnected && event.isTrusted) {
+          try { card.setPointerCapture(event.pointerId); } catch { /* Pointer already released. */ }
+        }
+        if (card.isConnected && ready) externalPresses.add(event);
+        props.onStart(point);
+      },
+    });
+  }
+}
+
 const EMPTY_ISSUES: Issue[] = [];
 
 export interface WorkspaceDndContextValue {
   activeIssueId: string | null;
   activeIssue: Issue | null;
+  isExternalDrag: boolean;
   isDraggingOutside: boolean;
   isOverValidExternalTarget: boolean;
   overTransferTargetId: string | null;
@@ -53,6 +140,7 @@ export interface WorkspaceDndContextValue {
 const WorkspaceDndContext = createContext<WorkspaceDndContextValue>({
   activeIssueId: null,
   activeIssue: null,
+  isExternalDrag: false,
   isDraggingOutside: false,
   isOverValidExternalTarget: false,
   overTransferTargetId: null,
@@ -134,8 +222,8 @@ function isPointOutsideViewport(clientX: number, clientY: number): boolean {
   return (
     clientX < 0 ||
     clientY < 0 ||
-    clientX > window.innerWidth ||
-    clientY > window.innerHeight
+    clientX >= window.innerWidth ||
+    clientY >= window.innerHeight
   );
 }
 
@@ -224,14 +312,12 @@ export function WorkspaceDndProvider({ children }: { children: ReactNode }) {
 
   const isDraggingOutsideRef = useRef(false);
   const activeIssueIdRef = useRef<string | null>(null);
-  const handledExternalDropRef = useRef<string | null>(null);
+  const pendingExternalDropRef = useRef<string | null>(null);
 
+  const [external, setExternal] = useState(false);
+  const externalRef = useRef(false);
   const sensors = useSensors(
-    useSensor(PointerSensor, {
-      activationConstraint: {
-        distance: 6,
-      },
-    }),
+    useSensor(IssuePointerSensor),
     useSensor(KeyboardSensor),
   );
 
@@ -280,7 +366,7 @@ export function WorkspaceDndProvider({ children }: { children: ReactNode }) {
 
     void onExternalDragState((evt) => {
       if (cancelled) return;
-      if (activeIssueIdRef.current && evt.issueId !== activeIssueIdRef.current) return;
+      if (!externalRef.current || evt.issueId !== activeIssueIdRef.current) return;
       isDraggingOutsideRef.current = evt.outside;
       setIsDraggingOutside(evt.outside);
       setIsOverValidExternalTarget(evt.overValidTarget);
@@ -290,20 +376,17 @@ export function WorkspaceDndProvider({ children }: { children: ReactNode }) {
     });
 
     void onExternalDragCompleted((evt) => {
-      if (cancelled) return;
-      handledExternalDropRef.current = evt.issueId;
-      window.setTimeout(() => {
-        if (handledExternalDropRef.current === evt.issueId) {
-          handledExternalDropRef.current = null;
-        }
-      }, 400);
-
+      const active = externalRef.current && evt.issueId === activeIssueIdRef.current;
+      if (cancelled || (!active && pendingExternalDropRef.current !== evt.issueId)) return;
+      pendingExternalDropRef.current = null;
+      externalRef.current = false;
+      setExternal(false);
       isDraggingOutsideRef.current = false;
       setIsDraggingOutside(false);
       setIsOverValidExternalTarget(false);
       setOverTransferTarget(null);
 
-      if (activeIssueIdRef.current !== null) {
+      if (active) {
         activeIssueIdRef.current = null;
         setActiveIssueId(null);
         document.dispatchEvent(
@@ -324,24 +407,20 @@ export function WorkspaceDndProvider({ children }: { children: ReactNode }) {
 
     return () => {
       cancelled = true;
+      if (externalRef.current) void stopExternalDragWatch();
       unlistenState?.();
       unlistenCompleted?.();
     };
   }, [handleExternalDropResult]);
 
   useEffect(() => {
-    if (isTauriRuntime() || !activeIssueId || !dragOutsideToPasteLink) {
-      if (!activeIssueId) {
-        isDraggingOutsideRef.current = false;
-        setIsDraggingOutside(false);
-        setIsOverValidExternalTarget(false);
-      }
+    if (!activeIssueId) {
       return;
     }
 
     const handlePointerMove = (event: PointerEvent) => {
       const outside = isPointOutsideViewport(event.clientX, event.clientY);
-      if (outside !== isDraggingOutsideRef.current) {
+      if (external && !isTauriRuntime() && outside !== isDraggingOutsideRef.current) {
         isDraggingOutsideRef.current = outside;
         setIsDraggingOutside(outside);
         setIsOverValidExternalTarget(outside);
@@ -358,7 +437,7 @@ export function WorkspaceDndProvider({ children }: { children: ReactNode }) {
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerUpCapture, { capture: true });
     };
-  }, [activeIssueId, dragOutsideToPasteLink]);
+  }, [activeIssueId, external]);
 
   const sortedColumns = useMemo(
     () => [...snapshot.columns].sort((a, b) => a.position - b.position),
@@ -398,14 +477,17 @@ export function WorkspaceDndProvider({ children }: { children: ReactNode }) {
 
     const issueId = String(event.active.id);
     setActiveGroup(null);
-    handledExternalDropRef.current = null;
+    pendingExternalDropRef.current = null;
     isDraggingOutsideRef.current = false;
     setIsDraggingOutside(false);
     setIsOverValidExternalTarget(false);
     activeIssueIdRef.current = issueId;
     setActiveIssueId(issueId);
 
-    if (dragOutsideToPasteLink && isTauriRuntime()) {
+    const armed = dragOutsideToPasteLink && externalPresses.has(event.activatorEvent);
+    setExternal(armed);
+    externalRef.current = armed;
+    if (armed && isTauriRuntime()) {
       const dragged = snapshot.issues.find((i) => i.id === issueId);
       if (dragged?.htmlUrl?.trim()) {
         void startExternalDragWatch({
@@ -413,6 +495,10 @@ export function WorkspaceDndProvider({ children }: { children: ReactNode }) {
           issueNumber: dragged.number,
           repoFullName: dragged.repoFullName,
           url: dragged.htmlUrl.trim(),
+        }).catch(() => {
+          if (!externalRef.current || activeIssueIdRef.current !== issueId) return;
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape' }));
+          pushToast({ kind: 'error', title: 'Unable to start link drag' });
         });
       }
     }
@@ -515,8 +601,10 @@ export function WorkspaceDndProvider({ children }: { children: ReactNode }) {
     }
 
     const issueId = String(event.active.id);
-    const alreadyHandledExternally = handledExternalDropRef.current === issueId;
-    const droppedOutside = dragOutsideToPasteLink && isDraggingOutsideRef.current;
+    const armed = externalRef.current;
+    externalRef.current = false;
+    setExternal(false);
+    const droppedOutside = isDraggingOutsideRef.current;
     const draggedIssue = snapshot.issues.find((i) => i.id === issueId) ?? null;
 
     activeIssueIdRef.current = null;
@@ -525,12 +613,12 @@ export function WorkspaceDndProvider({ children }: { children: ReactNode }) {
     setIsOverValidExternalTarget(false);
     setActiveIssueId(null);
 
-    if (alreadyHandledExternally) {
-      return;
-    }
-
     if (droppedOutside) {
-      if (!isTauriRuntime() && draggedIssue?.htmlUrl?.trim()) {
+      if (!armed) return;
+      if (isTauriRuntime()) {
+        // The native completion can arrive after pointerup.
+        pendingExternalDropRef.current = issueId;
+      } else if (draggedIssue?.htmlUrl?.trim()) {
         void handleExternalDropResult({
           issueId: draggedIssue.id,
           issueNumber: draggedIssue.number,
@@ -543,8 +631,9 @@ export function WorkspaceDndProvider({ children }: { children: ReactNode }) {
       return;
     }
 
-    if (isTauriRuntime()) {
-      void stopExternalDragWatch();
+    if (armed) {
+      if (isTauriRuntime()) void stopExternalDragWatch();
+      return;
     }
 
     if (!event.over) return;
@@ -583,15 +672,15 @@ export function WorkspaceDndProvider({ children }: { children: ReactNode }) {
     inertia.reset();
     setActiveGroup(null);
     setOverTransferTarget(null);
-    const wasExternalHandled =
-      activeIssueIdRef.current !== null &&
-      handledExternalDropRef.current === activeIssueIdRef.current;
     activeIssueIdRef.current = null;
     isDraggingOutsideRef.current = false;
     setIsDraggingOutside(false);
     setIsOverValidExternalTarget(false);
     setActiveIssueId(null);
-    if (isTauriRuntime() && !wasExternalHandled) {
+    setExternal(false);
+    const armed = externalRef.current;
+    externalRef.current = false;
+    if (armed && isTauriRuntime()) {
       void stopExternalDragWatch();
     }
   };
@@ -599,13 +688,15 @@ export function WorkspaceDndProvider({ children }: { children: ReactNode }) {
   const ctxValue = useMemo<WorkspaceDndContextValue>(
     () => ({
       activeIssueId,
-      activeIssue,
+      activeIssue: external ? null : activeIssue,
+      isExternalDrag: external,
       isDraggingOutside,
       isOverValidExternalTarget,
       overTransferTargetId: overTransferTarget?.targetId ?? null,
     }),
     [
       activeIssueId,
+      external,
       activeIssue,
       isDraggingOutside,
       isOverValidExternalTarget,
@@ -617,18 +708,20 @@ export function WorkspaceDndProvider({ children }: { children: ReactNode }) {
     <WorkspaceDndContext.Provider value={ctxValue}>
       <DndContext
         sensors={sensors}
-        collisionDetection={workspaceCollisionDetection}
+        autoScroll={!external}
+        collisionDetection={external ? () => [] : workspaceCollisionDetection}
         measuring={{ droppable: { strategy: MeasuringStrategy.WhileDragging } }}
         onDragStart={handleDragStart}
-        onDragMove={inertia.onMove}
-        onDragOver={handleDragOver}
+        onDragMove={external ? undefined : inertia.onMove}
+        onDragOver={external ? undefined : handleDragOver}
         onDragEnd={handleDragEnd}
         onDragCancel={handleDragCancel}
       >
         {children}
 
-        {activeIssue && isDraggingOutside && (
+        {activeIssue && external && (
           <div
+            data-external-drag=""
             role="status"
             aria-live="polite"
             className="pointer-events-none fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-full border border-[var(--accent-border)] bg-[var(--bg-surface-elevated)]/92 px-3 py-1.5 text-[12px] font-medium text-[var(--text-primary)] shadow-xl backdrop-blur-md"
@@ -638,7 +731,7 @@ export function WorkspaceDndProvider({ children }: { children: ReactNode }) {
               #{activeIssue.number}
             </span>
             <span className="text-[var(--text-secondary)]">
-              {isOverValidExternalTarget ? 'Release to paste link' : 'Move over target window'}
+              {!isDraggingOutside ? 'Drag outside Kanbit' : isOverValidExternalTarget ? 'Release to paste link' : 'Move over target window'}
             </span>
           </div>
         )}
@@ -654,7 +747,8 @@ export function WorkspaceDndProvider({ children }: { children: ReactNode }) {
               />
             </div>
           ) : activeIssue && !isDraggingOutside ? (
-            <div ref={inertia.preview} className="drag-preview pointer-events-none w-[332px] space-y-1.5">
+            <div ref={inertia.preview} data-external-preview={external || undefined}
+              className={external ? 'pointer-events-none w-full' : 'drag-preview pointer-events-none w-[332px] space-y-1.5'}>
               {overTransferTarget && (
                 <div className="inline-flex items-center gap-1.5 rounded-full border border-[var(--accent)] bg-[var(--bg-sidebar)] px-2.5 py-1 text-[12px] font-medium text-[var(--text-primary)] shadow-xl">
                   <ArrowRightLeft className="h-3.5 w-3.5 shrink-0 text-[var(--accent-hover)]" />

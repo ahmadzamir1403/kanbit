@@ -84,7 +84,7 @@ pub fn save_sync_config(conn: &Connection, config: &SyncConfig) -> AppResult<()>
     }
 
     // Keep repositories.is_hidden aligned with tracked_repo_ids when explicitly configured.
-    if !config.tracked_repo_ids.is_empty() {
+    if config.tracking_paused() || !config.tracked_repo_ids.is_empty() {
         conn.execute("UPDATE repositories SET is_hidden = 1", [])?;
         for repo_id in &config.tracked_repo_ids {
             conn.execute(
@@ -120,7 +120,7 @@ pub fn upsert_repository(
             repo.owner,
             repo.name,
             repo.full_name,
-            if repo.is_hidden { 1 } else { 0 },
+            repo.is_hidden,
             etag,
             repo.last_synced_at,
         ],
@@ -134,10 +134,28 @@ pub fn upsert_repositories_batch(conn: &Connection, repos: &[Repository]) -> App
         return Ok(());
     }
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
-    for repo in repos {
-        upsert_repository(&tx, repo, None)?;
-    }
+    upsert_repositories_in_tx(&tx, repos)?;
     tx.commit()?;
+    Ok(())
+}
+
+/// Respect an explicit selection for newly discovered repos as well as cached ones.
+pub fn upsert_repositories_in_tx(conn: &Connection, repos: &[Repository]) -> AppResult<()> {
+    if repos.is_empty() {
+        return Ok(());
+    }
+    let config = load_sync_config(conn)?;
+    let explicit = config.tracking_paused() || !config.tracked_repo_ids.is_empty();
+    let tracked: HashSet<_> = config.tracked_repo_ids.into_iter().collect();
+    for repo in repos {
+        if explicit {
+            let mut repo = repo.clone();
+            repo.is_hidden = !tracked.contains(&repo.id);
+            upsert_repository(conn, &repo, None)?;
+        } else {
+            upsert_repository(conn, repo, None)?;
+        }
+    }
     Ok(())
 }
 
@@ -2020,6 +2038,7 @@ labels: &[],
                 mode: SyncMode::Hybrid,
                 active_project_id: Some("PVT_123".to_string()),
                 poll_interval_secs: 30,
+                tracking_mode: Default::default(),
                 tracked_repo_ids: vec!["R_1".to_string()],
             };
             save_sync_config(conn, &cfg)?;
@@ -2051,11 +2070,32 @@ labels: &[],
                 mode: SyncMode::Labels,
                 active_project_id: None,
                 poll_interval_secs: 45,
+                tracking_mode: Default::default(),
                 tracked_repo_ids: vec![],
             };
             save_sync_config(conn, &cfg_empty)?;
             assert!(!get_repository_by_id(conn, "R_1")?.is_hidden);
             assert!(get_repository_by_id(conn, "R_2")?.is_hidden);
+
+            let mut legacy = serde_json::to_value(&cfg_empty)?;
+            legacy.as_object_mut().unwrap().remove("trackingMode");
+            assert!(!serde_json::from_value::<SyncConfig>(legacy)?.tracking_paused());
+
+            let paused = SyncConfig {
+                tracking_mode: crate::models::TrackingMode::Explicit,
+                ..cfg_empty
+            };
+            save_sync_config(conn, &paused)?;
+            assert!(load_sync_config(conn)?.tracking_paused());
+            let mut discovered = get_repository_by_id(conn, "R_1")?;
+            discovered.id = "R_3".into();
+            discovered.name = "new".into();
+            discovered.full_name = "test/new".into();
+            discovered.is_hidden = false;
+            upsert_repositories_batch(conn, &[discovered])?;
+            assert!(list_repositories(conn, false)?.is_empty());
+            save_sync_config(conn, &cfg)?;
+            assert_eq!(list_repositories(conn, false)?.len(), 1);
 
             Ok(())
         })
@@ -2277,6 +2317,7 @@ labels: &[],
                     mode: SyncMode::Labels,
                     active_project_id: None,
                     poll_interval_secs: 45,
+                    tracking_mode: Default::default(),
                     tracked_repo_ids: tracked.clone(),
                 };
                 save_sync_config(conn, &cfg)?;
