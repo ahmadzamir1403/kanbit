@@ -265,6 +265,8 @@ pub struct BoardFilter {
     #[serde(default)]
     pub assignee: Option<String>,
     #[serde(default)]
+    pub include_participated: bool,
+    #[serde(default)]
     pub unassigned: bool,
     #[serde(default)]
     pub show_hidden_repos: bool,
@@ -377,11 +379,25 @@ pub struct BoardSnapshot {
     pub issues: Vec<Issue>,
     pub pinned_issue_ids: Vec<String>,
     #[serde(default)]
+    pub participated_issue_ids: Vec<String>,
+    #[serde(default)]
     pub hidden_issue_count: u32,
     pub sync_config: SyncConfig,
     pub sync_status: SyncStatusEvent,
     pub current_user: Option<String>,
     pub view_counts: ViewCounts,
+}
+
+/// Platform and installation metadata used to drive update behavior safely.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AppInstallInfo {
+    pub version: String,
+    pub install_kind: String,
+    pub supports_self_update: bool,
+    pub exe_path: String,
+    #[serde(default)]
+    pub installed_exe_path: Option<String>,
 }
 
 /// Input payload for `create_issue`.
@@ -484,5 +500,17 @@ pub struct AddCommentPayload {
     pub issue_id: String,
     pub repo_full_name: String,
     pub issue_number: i64,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCommentPayload {
+    pub issue_id: String,
+    pub repo_full_name: String,
+    pub issue_number: i64,
+    pub comment_id: String,
+    pub previous_body: String,
+    pub previous_updated_at: String,
     pub body: String,
 }

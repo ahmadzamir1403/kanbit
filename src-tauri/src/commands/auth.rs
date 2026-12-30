@@ -5,7 +5,7 @@ use tauri::{AppHandle, Emitter, State};
 
 use crate::auth;
 use crate::error::{AppError, AppResult};
-use crate::models::{AuthState, DeviceCodePrompt};
+use crate::models::{AppInstallInfo, AuthState, DeviceCodePrompt};
 use crate::AppState;
 
 #[tauri::command]
@@ -125,9 +125,202 @@ pub fn open_external_url(url: String) -> AppResult<()> {
     Ok(())
 }
 
+/// Pure classifier for Windows installation kind: `("nsis", true)`, `("msi", false)`, or `("portable", false)`.
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+pub fn classify_windows_install(
+    exe_path: &str,
+    has_sibling_uninstaller: bool,
+    program_files_dirs: &[String],
+) -> (&'static str, bool) {
+    if has_sibling_uninstaller {
+        return ("nsis", true);
+    }
+    let normalized_exe = exe_path.trim().replace('\\', "/").to_ascii_lowercase();
+    for dir in program_files_dirs {
+        let trimmed = dir.trim().replace('\\', "/").to_ascii_lowercase();
+        let base = trimmed.trim_end_matches('/');
+        if base.is_empty() {
+            continue;
+        }
+        let prefix = format!("{base}/");
+        if normalized_exe.starts_with(&prefix) {
+            return ("msi", false);
+        }
+    }
+    ("portable", false)
+}
+
+#[cfg(target_os = "windows")]
+fn find_installed_windows_exe() -> Option<String> {
+    let current = std::env::current_exe().ok();
+    let current_norm = current
+        .as_ref()
+        .map(|p| p.to_string_lossy().replace('\\', "/").to_ascii_lowercase());
+
+    let mut candidates = Vec::new();
+    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+        candidates.push(
+            std::path::PathBuf::from(local_app_data)
+                .join("Kanbit")
+                .join("kanbit.exe"),
+        );
+    }
+    if let Some(program_files) = std::env::var_os("ProgramFiles") {
+        candidates.push(
+            std::path::PathBuf::from(program_files)
+                .join("Kanbit")
+                .join("kanbit.exe"),
+        );
+    }
+    if let Some(program_w6432) = std::env::var_os("ProgramW6432") {
+        candidates.push(
+            std::path::PathBuf::from(program_w6432)
+                .join("Kanbit")
+                .join("kanbit.exe"),
+        );
+    }
+
+    for exe in candidates {
+        if !exe.is_file() {
+            continue;
+        }
+        let Some(parent) = exe.parent() else {
+            continue;
+        };
+        if !parent.join("uninstall.exe").is_file() {
+            continue;
+        }
+        let candidate_str = exe.to_string_lossy().into_owned();
+        let candidate_norm = candidate_str.replace('\\', "/").to_ascii_lowercase();
+        if current_norm.as_deref() == Some(candidate_norm.as_str()) {
+            continue;
+        }
+        return Some(candidate_str);
+    }
+    None
+}
+
+fn detect_app_install_info() -> AppInstallInfo {
+    let version = env!("CARGO_PKG_VERSION").to_string();
+    let exe_path = std::env::current_exe()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+
+    #[cfg(target_os = "windows")]
+    {
+        let has_uninstaller = std::path::Path::new(&exe_path)
+            .parent()
+            .is_some_and(|dir| dir.join("uninstall.exe").is_file());
+        let program_files_dirs: Vec<String> = ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"]
+            .iter()
+            .filter_map(|k| std::env::var(k).ok())
+            .collect();
+        let (kind, supports_self_update) =
+            classify_windows_install(&exe_path, has_uninstaller, &program_files_dirs);
+        let installed_exe_path = if kind == "portable" {
+            find_installed_windows_exe()
+        } else {
+            None
+        };
+        AppInstallInfo {
+            version,
+            install_kind: kind.to_string(),
+            supports_self_update,
+            exe_path,
+            installed_exe_path,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let supports_self_update = !exe_path.starts_with("/Volumes/");
+        AppInstallInfo {
+            version,
+            install_kind: "macos".to_string(),
+            supports_self_update,
+            exe_path,
+            installed_exe_path: None,
+        }
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        AppInstallInfo {
+            version,
+            install_kind: "linux".to_string(),
+            supports_self_update: true,
+            exe_path,
+            installed_exe_path: None,
+        }
+    }
+}
+
+#[tauri::command]
+pub fn get_app_install_info() -> AppResult<AppInstallInfo> {
+    Ok(detect_app_install_info())
+}
+
+#[tauri::command]
+pub fn launch_installed_app(app: AppHandle) -> AppResult<()> {
+    #[cfg(target_os = "windows")]
+    {
+        let installed = find_installed_windows_exe().ok_or_else(|| {
+            AppError::NotFound("No installed Kanbit executable found on this PC.".to_string())
+        })?;
+        std::process::Command::new(&installed).spawn()?;
+        app.exit(0);
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = app;
+        Err(AppError::InvalidInput(
+            "Launching a separate installed app is only supported on Windows.".to_string(),
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::validate_external_url;
+    use super::{classify_windows_install, validate_external_url};
+
+    #[test]
+    fn classifies_windows_install_kinds_accurately() {
+        let pf = vec![
+            r"C:\Program Files".to_string(),
+            r"C:\Program Files (x86)".to_string(),
+        ];
+        assert_eq!(
+            classify_windows_install(
+                r"C:\Users\alice\AppData\Local\Kanbit\kanbit.exe",
+                true,
+                &pf
+            ),
+            ("nsis", true)
+        );
+        assert_eq!(
+            classify_windows_install(r"C:\Program Files\Kanbit\kanbit.exe", true, &pf),
+            ("nsis", true)
+        );
+        assert_eq!(
+            classify_windows_install(r"C:\Program Files\Kanbit\kanbit.exe", false, &pf),
+            ("msi", false)
+        );
+        assert_eq!(
+            classify_windows_install(r"C:\Program Files (x86)\Kanbit\kanbit.exe", false, &pf),
+            ("msi", false)
+        );
+        // Folder sharing prefix must NOT be misclassified as MSI.
+        assert_eq!(
+            classify_windows_install(r"C:\Program Files Custom\Kanbit\kanbit.exe", false, &pf),
+            ("portable", false)
+        );
+        assert_eq!(
+            classify_windows_install(r"C:\Users\alice\Desktop\Kanbit-windows-x64.exe", false, &pf),
+            ("portable", false)
+        );
+    }
 
     #[test]
     fn validates_external_urls_safely() {

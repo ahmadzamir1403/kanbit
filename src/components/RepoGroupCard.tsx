@@ -8,6 +8,7 @@ import {
   ChevronRight,
   GripVertical,
   MessageSquare,
+  Plus,
 } from 'lucide-react';
 import type { Issue } from '../lib/types';
 import { useBoardStore } from '../store/boardStore';
@@ -20,6 +21,7 @@ export function getRepoGroupDragId(columnId: string, repoFullName: string): stri
 
 export interface RepoGroupCardProps {
   columnId: string;
+  repoId?: string;
   repoFullName: string;
   issues: Issue[];
   isOverlay?: boolean;
@@ -39,6 +41,7 @@ function formatRelativeTime(iso: string): string {
 
 export const RepoGroupCard = memo(function RepoGroupCard({
   columnId,
+  repoId: explicitRepoId,
   repoFullName,
   issues,
   isOverlay = false,
@@ -46,9 +49,11 @@ export const RepoGroupCard = memo(function RepoGroupCard({
 }: RepoGroupCardProps) {
   const collapseKey = `${columnId}::${repoFullName}`;
   const dragId = getRepoGroupDragId(columnId, repoFullName);
-  const repoId = issues[0]?.repoId ?? '';
+  const repoId = explicitRepoId || issues[0]?.repoId || '';
+  const isEmpty = issues.length === 0;
   const isCollapsed = useBoardStore((s) => Boolean(s.collapsedRepos[collapseKey]));
   const toggleRepoCardCollapsed = useBoardStore((s) => s.toggleRepoCardCollapsed);
+  const openCreateModal = useBoardStore((s) => s.openCreateModal);
   const { overTransferTargetId } = useWorkspaceDnd();
   const isTransferDropTarget = !isOverlay && overTransferTargetId === dragId;
 
@@ -100,10 +105,11 @@ export const RepoGroupCard = memo(function RepoGroupCard({
     <section
       ref={setNodeRef}
       style={style}
+      data-empty-repo-id={isEmpty && repoId ? repoId : undefined}
       aria-label={`${repoFullName} issues`}
       className={[
         'overflow-hidden border bg-[var(--bg-surface)] ui-transition-colors',
-        headerOnly && !isCollapsed && !isOverlay
+        headerOnly && !isCollapsed && !isEmpty && !isOverlay
           ? 'rounded-t-lg border-b-0'
           : 'rounded-lg',
         isOverlay
@@ -138,65 +144,100 @@ export const RepoGroupCard = memo(function RepoGroupCard({
             <GripVertical className="h-3.5 w-3.5" />
           </button>
 
+          {isEmpty ? (
+            <div className="flex min-w-0 flex-1 items-center gap-2 text-left">
+              <span title={repoFullName} className="flex min-w-0 leading-normal">
+                {owner && <span className="truncate text-[var(--text-muted)]">{owner}/</span>}
+                <span className="shrink-0 max-w-full truncate font-medium text-[var(--text-primary)]">{repoName}</span>
+              </span>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                if (!isOverlay) toggleRepoCardCollapsed(collapseKey);
+              }}
+              aria-expanded={!isCollapsed}
+              className="flex min-w-0 flex-1 items-center gap-2 text-left"
+            >
+              {isCollapsed ? (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+              )}
+              <span title={repoFullName} className="flex min-w-0 leading-normal">
+                {owner && <span className="truncate text-[var(--text-muted)]">{owner}/</span>}
+                <span className="shrink-0 max-w-full truncate font-medium text-[var(--text-primary)]">{repoName}</span>
+              </span>
+            </button>
+          )}
+        </div>
+
+        {isEmpty ? (
+          <div className="flex shrink-0 items-center gap-2 text-[13px] text-[var(--text-muted)]">
+            {isTransferDropTarget ? (
+              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--accent)] bg-[var(--bg-sidebar)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent-hover)]">
+                <ArrowRightLeft className="h-3 w-3 shrink-0" />
+                <span>Drop to transfer</span>
+              </span>
+            ) : (
+              <>
+                <span className="tabular-nums font-medium text-[var(--text-muted)]">0</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!isOverlay) openCreateModal(columnId, repoId || null);
+                  }}
+                  aria-label={`Add issue in ${repoFullName}`}
+                  title={`Create issue in ${repoFullName}`}
+                  className="flex h-6 w-6 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-surface-active)] hover:text-[var(--text-primary)] ui-transition-colors"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                </button>
+              </>
+            )}
+          </div>
+        ) : (
           <button
             type="button"
             onClick={() => {
               if (!isOverlay) toggleRepoCardCollapsed(collapseKey);
             }}
-            aria-expanded={!isCollapsed}
-            className="flex min-w-0 flex-1 items-center gap-2 text-left"
+            tabIndex={-1}
+            className="flex shrink-0 items-center gap-2.5 text-[13px] text-[var(--text-muted)]"
           >
-            {isCollapsed ? (
-              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-            ) : (
-              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-            )}
-            <span title={repoFullName} className="flex min-w-0 leading-normal">
-              {owner && <span className="truncate text-[var(--text-muted)]">{owner}/</span>}
-              <span className="shrink-0 max-w-full truncate font-medium text-[var(--text-primary)]">{repoName}</span>
-            </span>
-          </button>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => {
-            if (!isOverlay) toggleRepoCardCollapsed(collapseKey);
-          }}
-          tabIndex={-1}
-          className="flex shrink-0 items-center gap-2.5 text-[13px] text-[var(--text-muted)]"
-        >
-          {isTransferDropTarget ? (
-            <span className="inline-flex items-center gap-1 rounded-full border border-[var(--accent)] bg-[var(--bg-sidebar)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent-hover)]">
-              <ArrowRightLeft className="h-3 w-3 shrink-0" />
-              <span>Drop to transfer</span>
-            </span>
-          ) : (
-            <>
-              {newIssueCount > 0 && (
-                <span className="new-issue-badge">{newIssueCount} new</span>
-              )}
-              {newCommentsInGroup > 0 && (
-                <span
-                  className="inline-flex items-center gap-1 rounded-full border border-[var(--accent-border)] bg-[var(--accent-subtle)] px-1.5 py-0.5 text-[11.5px] font-medium text-[var(--accent-hover)]"
-                  title={`${newCommentsInGroup} new ${newCommentsInGroup === 1 ? 'comment' : 'comments'} in ${repoFullName}`}
-                >
-                  <MessageSquare className="h-3 w-3 shrink-0" />
-                  <span className="tabular-nums">+{newCommentsInGroup}</span>
-                </span>
-              )}
-              {!newIssueCount && latestUpdatedAt && (
-                <span className="tabular-nums">{formatRelativeTime(latestUpdatedAt)}</span>
-              )}
-              <span className="tabular-nums font-medium text-[var(--text-secondary)]">
-                {issues.length}
+            {isTransferDropTarget ? (
+              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--accent)] bg-[var(--bg-sidebar)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent-hover)]">
+                <ArrowRightLeft className="h-3 w-3 shrink-0" />
+                <span>Drop to transfer</span>
               </span>
-            </>
-          )}
-        </button>
+            ) : (
+              <>
+                {newIssueCount > 0 && (
+                  <span className="new-issue-badge">{newIssueCount} new</span>
+                )}
+                {newCommentsInGroup > 0 && (
+                  <span
+                    className="inline-flex items-center gap-1 rounded-full border border-[var(--accent-border)] bg-[var(--accent-subtle)] px-1.5 py-0.5 text-[11.5px] font-medium text-[var(--accent-hover)]"
+                    title={`${newCommentsInGroup} new ${newCommentsInGroup === 1 ? 'comment' : 'comments'} in ${repoFullName}`}
+                  >
+                    <MessageSquare className="h-3 w-3 shrink-0" />
+                    <span className="tabular-nums">+{newCommentsInGroup}</span>
+                  </span>
+                )}
+                {!newIssueCount && latestUpdatedAt && (
+                  <span className="tabular-nums">{formatRelativeTime(latestUpdatedAt)}</span>
+                )}
+                <span className="tabular-nums font-medium text-[var(--text-secondary)]">
+                  {issues.length}
+                </span>
+              </>
+            )}
+          </button>
+        )}
       </div>
 
-      {!isCollapsed && !isOverlay && !headerOnly && (
+      {!isEmpty && !isCollapsed && !isOverlay && !headerOnly && (
         <div className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]">
           {issues.map((issue) => (
             <IssueRow key={issue.id} issue={issue} mode="grouped" />

@@ -36,7 +36,7 @@ const QUICK_VIEWS: Array<{
   { id: 'board', countKey: 'board', label: 'Board', icon: LayoutGrid },
   { id: 'my_issues', countKey: 'myIssues', label: 'My issues', icon: CircleDot },
   { id: 'assigned', countKey: 'assigned', label: 'Assigned', icon: UserCheck },
-  { id: 'mentions', countKey: 'mentions', label: 'Mentions', icon: AtSign },
+  { id: 'mentions', countKey: 'mentions', label: 'Threads & mentions', icon: AtSign },
 ];
 
 interface SidebarProps {

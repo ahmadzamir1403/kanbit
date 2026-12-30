@@ -2,6 +2,7 @@ import type { LinkedPr, PrAction } from './types';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type {
+  AppInstallInfo,
   AuthState,
   BoardFilter,
   BoardSnapshot,
@@ -49,6 +50,15 @@ let mockAuth: AuthState = { ...initialAuth, scopes: [...initialAuth.scopes] };
 const mockComments: Record<string, IssueComment[]> = Object.fromEntries(
   Object.entries(preview?.MOCK_COMMENTS_BY_ISSUE ?? {}).map(([k, v]) => [k, v.map((c) => ({ ...c }))]),
 );
+const pendingMockRemoteComments: Array<{ issueId: string; comment: IssueComment }> = [];
+if (!isTauriRuntime() && typeof window !== 'undefined') {
+  (window as unknown as Record<string, unknown>).__kanbitQueueMockRemoteComment = (
+    issueId: string,
+    comment: IssueComment,
+  ) => {
+    pendingMockRemoteComments.push({ issueId, comment });
+  };
+}
 
 const mockSyncListeners = new Set<(event: SyncStatusEvent) => void>();
 const mockRepoSyncListeners = new Set<(event: RepoSyncProgressEvent) => void>();
@@ -97,10 +107,37 @@ function recomputeRepoCounts() {
   }));
 }
 
+function getMockParticipatedIssueIds(currentUserLower: string): Set<string> {
+  const ids = new Set<string>();
+  if (!currentUserLower) return ids;
+  for (const [issueId, comments] of Object.entries(mockComments)) {
+    if (comments.some((c) => c.authorLogin.toLowerCase() === currentUserLower)) {
+      ids.add(issueId);
+    }
+  }
+  return ids;
+}
+
+function isMockMentionedOrParticipated(
+  issue: Issue,
+  currentUserLower: string,
+  participatedIds: Set<string>,
+): boolean {
+  if (!currentUserLower) return false;
+  const handle = `@${currentUserLower}`;
+  const inTitle = issue.title.toLowerCase().includes(handle);
+  const inBody = issue.body.toLowerCase().includes(handle);
+  const inComments = (mockComments[issue.id] ?? []).some((c) =>
+    c.body.toLowerCase().includes(handle),
+  );
+  return inTitle || inBody || inComments || participatedIds.has(issue.id);
+}
+
 function matchesQuickView(
   issue: Issue,
   quickView: QuickView,
   currentUserLower: string,
+  participatedIds: Set<string>,
 ): boolean {
   if (quickView === 'board') return true;
   if (!currentUserLower) return false;
@@ -110,18 +147,14 @@ function matchesQuickView(
   if (quickView === 'assigned') {
     return issue.assignees.some((a) => a.login.toLowerCase() === currentUserLower);
   }
-  const handle = `@${currentUserLower}`;
-  const inTitle = issue.title.toLowerCase().includes(handle);
-  const inBody = issue.body.toLowerCase().includes(handle);
-  const inComments = (mockComments[issue.id] ?? []).some((c) =>
-    c.body.toLowerCase().includes(handle),
-  );
-  return inTitle || inBody || inComments;
+  return isMockMentionedOrParticipated(issue, currentUserLower, participatedIds);
 }
 
 function filterMockIssuesExcludingQuickView(
   issues: Issue[],
   filter: BoardFilter,
+  currentUserLower: string,
+  participatedIds: Set<string>,
 ): Issue[] {
   const hiddenIds = new Set(
     mockSnapshot.repositories.filter((r) => r.isHidden).map((r) => r.id),
@@ -146,7 +179,12 @@ function filterMockIssuesExcludingQuickView(
     }
     if (filter.assignee) {
       const target = filter.assignee.toLowerCase();
-      if (!issue.assignees.some((a) => a.login.toLowerCase() === target)) {
+      const isAssigned = issue.assignees.some((a) => a.login.toLowerCase() === target);
+      const isThread =
+        Boolean(filter.includeParticipated) &&
+        target === currentUserLower &&
+        isMockMentionedOrParticipated(issue, currentUserLower, participatedIds);
+      if (!isAssigned && !isThread) {
         return false;
       }
     }
@@ -173,21 +211,27 @@ function filterMockIssuesExcludingQuickView(
 function cloneSnapshot(filter: BoardFilter): BoardSnapshot {
   recomputeRepoCounts();
   const currentUserLower = mockSnapshot.currentUser?.toLowerCase() ?? '';
-  const baseIssues = filterMockIssuesExcludingQuickView(mockSnapshot.issues, filter);
+  const participatedSet = getMockParticipatedIssueIds(currentUserLower);
+  const baseIssues = filterMockIssuesExcludingQuickView(
+    mockSnapshot.issues,
+    filter,
+    currentUserLower,
+    participatedSet,
+  );
   const viewCounts: ViewCounts = {
     board: baseIssues.length,
     myIssues: baseIssues.filter((i) =>
-      matchesQuickView(i, 'my_issues', currentUserLower),
+      matchesQuickView(i, 'my_issues', currentUserLower, participatedSet),
     ).length,
     assigned: baseIssues.filter((i) =>
-      matchesQuickView(i, 'assigned', currentUserLower),
+      matchesQuickView(i, 'assigned', currentUserLower, participatedSet),
     ).length,
     mentions: baseIssues.filter((i) =>
-      matchesQuickView(i, 'mentions', currentUserLower),
+      matchesQuickView(i, 'mentions', currentUserLower, participatedSet),
     ).length,
   };
   const filteredIssues = baseIssues.filter((i) =>
-    matchesQuickView(i, filter.quickView, currentUserLower),
+    matchesQuickView(i, filter.quickView, currentUserLower, participatedSet),
   );
   return {
     columns: mockSnapshot.columns.map((c) => ({ ...c })),
@@ -210,6 +254,7 @@ function cloneSnapshot(filter: BoardFilter): BoardSnapshot {
       const found = mockSnapshot.issues.find((i) => i.id === id);
       return found ? !found.isHidden : true;
     }),
+    participatedIssueIds: Array.from(participatedSet).sort(),
     hiddenIssueCount: mockSnapshot.issues.filter(
       (i) => i.state === 'OPEN' && Boolean(i.isHidden),
     ).length,
@@ -591,7 +636,13 @@ export async function addIssueComment(
   mockComments[issueId] = [...(mockComments[issueId] ?? []), comment];
   const commentedIssue = mockSnapshot.issues.find((i) => i.id === issueId);
   mockSnapshot.issues = mockSnapshot.issues.map((i) =>
-    i.id === issueId ? { ...i, updatedAt: nowIso } : i,
+    i.id === issueId
+      ? {
+          ...i,
+          commentsCount: (mockComments[issueId] ?? []).length,
+          updatedAt: nowIso,
+        }
+      : i,
   );
   emitMockBoardUpdated();
   if (commentedIssue) {
@@ -604,6 +655,70 @@ export async function addIssueComment(
     });
   }
   return comment;
+}
+
+export async function updateIssueComment(
+  issueId: string,
+  commentId: string,
+  body: string,
+): Promise<IssueComment> {
+  if (isTauriRuntime()) {
+    return invoke<IssueComment>('update_issue_comment', {
+      issueId,
+      commentId,
+      body,
+    });
+  }
+  const trimmed = body.trim();
+  if (!trimmed) {
+    throw new Error('Comment body cannot be empty.');
+  }
+  const list = mockComments[issueId] ?? [];
+  const idx = list.findIndex((c) => c.id === commentId);
+  if (idx === -1) {
+    throw new Error(`Comment not found: ${commentId}`);
+  }
+  const prev = list[idx];
+  const nowIso = new Date(
+    Math.max(Date.now(), (Date.parse(prev.createdAt) || 0) + 1000),
+  ).toISOString();
+  const updated: IssueComment = {
+    ...prev,
+    body: trimmed,
+    updatedAt: nowIso,
+  };
+  mockComments[issueId] = list.map((c, i) => (i === idx ? updated : c));
+  const commentedIssue = mockSnapshot.issues.find((i) => i.id === issueId);
+  emitMockBoardUpdated();
+  if (commentedIssue) {
+    emitMockOutboxCompleted({
+      actionType: 'UPDATE_COMMENT',
+      issueId: commentedIssue.id,
+      issueNumber: commentedIssue.number,
+      repoFullName: commentedIssue.repoFullName,
+      summary: `Updated comment on #${commentedIssue.number}`,
+    });
+  }
+  return updated;
+}
+
+export async function getAppInstallInfo(): Promise<AppInstallInfo> {
+  if (isTauriRuntime()) {
+    return invoke<AppInstallInfo>('get_app_install_info');
+  }
+  return {
+    version: '0.9.3',
+    installKind: 'preview',
+    supportsSelfUpdate: false,
+    exePath: '',
+    installedExePath: null,
+  };
+}
+
+export async function launchInstalledApp(): Promise<void> {
+  if (isTauriRuntime()) {
+    return invoke<void>('launch_installed_app');
+  }
 }
 
 export async function getRecentlyClosedIssues(
@@ -660,6 +775,23 @@ export async function triggerManualSync(): Promise<SyncReport> {
     issuesCount: null,
   });
   const syncedAt = new Date().toISOString();
+  if (pendingMockRemoteComments.length > 0) {
+    const incoming = pendingMockRemoteComments.splice(0, pendingMockRemoteComments.length);
+    for (const { issueId, comment } of incoming) {
+      mockComments[issueId] = [...(mockComments[issueId] ?? []), comment];
+      mockSnapshot.issues = mockSnapshot.issues.map((i) =>
+        i.id === issueId
+          ? {
+              ...i,
+              commentsCount: (mockComments[issueId] ?? []).length,
+              newCommentsCount: (i.newCommentsCount ?? 0) + 1,
+              hasNewComments: true,
+              updatedAt: syncedAt,
+            }
+          : i,
+      );
+    }
+  }
   for (let idx = 0; idx < activeRepos.length; idx++) {
     const repo = activeRepos[idx];
     await new Promise((resolve) => setTimeout(resolve, 75));

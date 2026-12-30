@@ -3,7 +3,7 @@ import { memo, useCallback, useMemo, useRef } from 'react';
 import { useDroppable } from '@dnd-kit/core';
 import { SortableContext, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { Plus } from 'lucide-react';
-import type { BoardColumn, CardDisplayMode, Issue } from '../lib/types';
+import type { BoardColumn, CardDisplayMode, Issue, Repository } from '../lib/types';
 import { useBoardStore } from '../store/boardStore';
 import { IssueRow } from './IssueRow';
 import { RepoGroupCard, getRepoGroupDragId } from './RepoGroupCard';
@@ -11,6 +11,7 @@ import { RepoGroupCard, getRepoGroupDragId } from './RepoGroupCard';
 export interface KanbanColumnProps {
   column: BoardColumn;
   issues: Issue[];
+  emptyRepos?: Repository[];
   cardDisplayMode: CardDisplayMode;
   activeIssueId?: string | null;
 }
@@ -32,6 +33,7 @@ function getColumnIndicatorColor(name: string): string {
 export const KanbanColumn = memo(function KanbanColumn({
   column,
   issues,
+  emptyRepos = [],
   cardDisplayMode,
   activeIssueId = null,
 }: KanbanColumnProps) {
@@ -46,11 +48,19 @@ export const KanbanColumn = memo(function KanbanColumn({
   });
 
   const repoGroups = useMemo(() => {
-    const grouped = new Map<string, Issue[]>();
+    const grouped = new Map<string, { repoId: string; issues: Issue[] }>();
     for (const issue of issues) {
-      const list = grouped.get(issue.repoFullName) ?? [];
-      list.push(issue);
-      grouped.set(issue.repoFullName, list);
+      const existing = grouped.get(issue.repoFullName);
+      if (existing) {
+        existing.issues.push(issue);
+      } else {
+        grouped.set(issue.repoFullName, { repoId: issue.repoId, issues: [issue] });
+      }
+    }
+    for (const repo of emptyRepos) {
+      if (!grouped.has(repo.fullName)) {
+        grouped.set(repo.fullName, { repoId: repo.id, issues: [] });
+      }
     }
 
     const orderIndex = new Map<string, number>();
@@ -67,17 +77,18 @@ export const KanbanColumn = memo(function KanbanColumn({
       if (idxA !== undefined) return -1;
       if (idxB !== undefined) return 1;
 
-      const latestA = a[1].reduce(
+      const latestA = a[1].issues.reduce(
         (max, item) => (item.updatedAt > max ? item.updatedAt : max),
         '',
       );
-      const latestB = b[1].reduce(
+      const latestB = b[1].issues.reduce(
         (max, item) => (item.updatedAt > max ? item.updatedAt : max),
         '',
       );
-      return latestB.localeCompare(latestA);
+      if (latestA !== latestB) return latestB.localeCompare(latestA);
+      return a[0].toLowerCase().localeCompare(b[0].toLowerCase());
     });
-  }, [issues, customGroupOrder]);
+  }, [issues, emptyRepos, customGroupOrder]);
 
   const sortableGroupIds = useMemo(
     () => repoGroups.map(([repoFullName]) => getRepoGroupDragId(column.id, repoFullName)),
@@ -86,21 +97,37 @@ export const KanbanColumn = memo(function KanbanColumn({
 
   const rows = useMemo(() => {
     if (cardDisplayMode === 'flat') {
-      return issues.map((issue) => ({
+      const issueRows = issues.map((issue) => ({
         key: issue.id,
-        issue,
+        issue: issue as Issue | null,
+        repoId: issue.repoId,
         repo: '',
         group: [] as Issue[],
         isLastInGroup: true,
         isCollapsedHeader: false,
       }));
+      const emptyRepoRows = repoGroups
+        .filter(([, entry]) => entry.issues.length === 0)
+        .map(([repo, entry]) => ({
+          key: `empty:${entry.repoId}`,
+          issue: null as Issue | null,
+          repoId: entry.repoId,
+          repo,
+          group: [] as Issue[],
+          isLastInGroup: true,
+          isCollapsedHeader: true,
+        }));
+      return [...issueRows, ...emptyRepoRows];
     }
-    return repoGroups.flatMap(([repo, group]) => {
-      const isCollapsed = Boolean(collapsed[`${column.id}::${repo}`]);
+    return repoGroups.flatMap(([repo, entry]) => {
+      const group = entry.issues;
+      const isEmptyRepo = group.length === 0;
+      const isCollapsed = isEmptyRepo || Boolean(collapsed[`${column.id}::${repo}`]);
       return [
         {
-          key: `header:${repo}`,
+          key: isEmptyRepo ? `empty:${entry.repoId}` : `header:${repo}`,
           issue: null as Issue | null,
+          repoId: entry.repoId,
           repo,
           group,
           isLastInGroup: isCollapsed,
@@ -111,6 +138,7 @@ export const KanbanColumn = memo(function KanbanColumn({
           : group.map((issue, idx) => ({
               key: issue.id,
               issue,
+              repoId: entry.repoId,
               repo,
               group,
               isLastInGroup: idx === group.length - 1,
@@ -160,7 +188,7 @@ export const KanbanColumn = memo(function KanbanColumn({
       aria-label={`${column.name} column`}
       className={[
         'workspace-glass flex h-full flex-col rounded-lg border ui-transition-colors',
-        issues.length || isOver
+        rows.length || isOver
           ? 'min-w-[380px] max-w-[460px] flex-[3_0_380px]'
           : 'min-w-[180px] max-w-[200px] flex-[1_0_180px]',
         isOver
@@ -197,7 +225,7 @@ export const KanbanColumn = memo(function KanbanColumn({
 
       {/* Column Cards Body */}
       <div ref={scrollRef} data-column-scroll className="min-h-0 flex-1 overflow-y-auto p-3">
-        {issues.length === 0 ? (
+        {rows.length === 0 ? (
           <div
             className={[
               'flex h-28 items-center justify-center rounded-md border border-dashed px-4 text-center text-[13px] ui-transition-colors',
@@ -261,6 +289,7 @@ export const KanbanColumn = memo(function KanbanColumn({
                       <RepoGroupCard
                         headerOnly
                         columnId={column.id}
+                        repoId={item.repoId}
                         repoFullName={item.repo}
                         issues={item.group}
                       />

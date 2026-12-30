@@ -32,6 +32,7 @@ function extractFirstImageFile(files: FileList | null | undefined): File | null 
 export function CreateIssueModal() {
   const isOpen = useBoardStore((s) => s.isCreateModalOpen);
   const defaultColumnId = useBoardStore((s) => s.createModalDefaultColumnId);
+  const defaultRepoId = useBoardStore((s) => s.createModalDefaultRepoId);
   const snapshot = useBoardStore((s) => s.snapshot);
   const filter = useBoardStore((s) => s.filter);
   const closeCreateModal = useBoardStore((s) => s.closeCreateModal);
@@ -98,6 +99,7 @@ export function CreateIssueModal() {
     wasOpenRef.current = true;
 
     const preferredRepo =
+      (defaultRepoId && availableRepos.find((r) => r.id === defaultRepoId)?.id) ||
       (filter.repoIds.length === 1 &&
         availableRepos.find((r) => r.id === filter.repoIds[0])?.id) ||
       availableRepos[0]?.id ||
@@ -114,7 +116,7 @@ export function CreateIssueModal() {
     setAssignees(snapshot.currentUser ? [snapshot.currentUser] : []);
     setAssigneeInput('');
     setIsSubmitting(false);
-  }, [isOpen, defaultColumnId, availableRepos, sortedColumns, filter.repoIds, snapshot.currentUser]);
+  }, [isOpen, defaultColumnId, defaultRepoId, availableRepos, sortedColumns, filter.repoIds, snapshot.currentUser]);
 
   // If repositories or columns finish loading after the modal opened while still unset,
   // populate defaults without clearing any fields the user has already entered.
@@ -122,6 +124,7 @@ export function CreateIssueModal() {
     if (!isOpen) return;
     if (!repoId && availableRepos.length > 0) {
       const preferredRepo =
+        (defaultRepoId && availableRepos.find((r) => r.id === defaultRepoId)?.id) ||
         (filter.repoIds.length === 1 &&
           availableRepos.find((r) => r.id === filter.repoIds[0])?.id) ||
         availableRepos[0]?.id ||
@@ -132,7 +135,7 @@ export function CreateIssueModal() {
       const preferredCol = defaultColumnId ?? sortedColumns[0]?.id ?? '';
       if (preferredCol) setColumnId(preferredCol);
     }
-  }, [isOpen, repoId, columnId, defaultColumnId, availableRepos, sortedColumns, filter.repoIds]);
+  }, [isOpen, repoId, columnId, defaultColumnId, defaultRepoId, availableRepos, sortedColumns, filter.repoIds]);
 
   useEffect(() => {
     if (!isOpen) return;

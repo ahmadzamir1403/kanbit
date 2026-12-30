@@ -75,6 +75,7 @@ export function useTodayItems() {
         columnName,
         snapshot.currentUser,
         now,
+        Boolean(snapshot.participatedIssueIds?.includes(issue.id)),
       );
       if (reasons.length > 0) {
         attention.push({ issue, reasons, columnName, comments });
@@ -101,7 +102,7 @@ export function useTodayItems() {
     snoozed.sort((a, b) => a.snoozeUntil.localeCompare(b.snoozeUntil));
 
     return { attentionItems: attention, snoozedItems: snoozed };
-  }, [allIssues, fields, contexts, colNames, snapshot.currentUser, snapshot.recentComments, now]);
+  }, [allIssues, fields, contexts, colNames, snapshot.currentUser, snapshot.recentComments, snapshot.participatedIssueIds, now]);
 
   return { attentionItems, snoozedItems, allIssues, workspaceReady: !filtered || snapshot === unfiltered, hasIssues: allIssues.length > 0 };
 }

@@ -279,6 +279,7 @@ export function todayReasons(
   columnName: string,
   username: string | null,
   now = Date.now(),
+  participated = false,
 ): TodayReason[] {
   if (issue.state !== 'OPEN') return [];
   const reasons: TodayReason[] = [];
@@ -325,7 +326,7 @@ export function todayReasons(
     if (
       last && last.authorLogin.toLowerCase() !== login &&
       Date.parse(last.createdAt) > reviewed &&
-      (created || assigned || comments.some((c) => c.authorLogin.toLowerCase() === login))
+      (created || assigned || participated || comments.some((c) => c.authorLogin.toLowerCase() === login))
     ) {
       reasons.push({ kind: 'reply', label: `Reply from @${last.authorLogin}` });
     }

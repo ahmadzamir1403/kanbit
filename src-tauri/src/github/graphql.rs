@@ -73,6 +73,75 @@ impl GitHubClient {
             .ok_or_else(|| AppError::GraphQL("GraphQL response contained no data".to_string()))
     }
 
+    /// Updates an existing GitHub issue comment by GraphQL node ID.
+    pub async fn update_comment_graphql(
+        &self,
+        token: &str,
+        comment_node_id: &str,
+        body: &str,
+    ) -> AppResult<IssueComment> {
+        const MUTATION: &str = r#"
+            mutation UpdateIssueComment($id: ID!, $body: String!) {
+              updateIssueComment(input: { id: $id, body: $body }) {
+                issueComment {
+                  id
+                  body
+                  createdAt
+                  updatedAt
+                  author {
+                    login
+                    avatarUrl
+                  }
+                }
+              }
+            }
+        "#;
+
+        let data: Value = self
+            .execute_graphql(
+                token,
+                MUTATION,
+                json!({
+                    "id": comment_node_id,
+                    "body": body,
+                }),
+            )
+            .await?;
+
+        let node = &data["updateIssueComment"]["issueComment"];
+        let id = node["id"]
+            .as_str()
+            .ok_or_else(|| AppError::GraphQL("updateIssueComment returned no comment ID".into()))?;
+        Ok(IssueComment {
+            id: id.to_string(),
+            author_login: node["author"]["login"]
+                .as_str()
+                .unwrap_or("ghost")
+                .to_string(),
+            author_avatar_url: node["author"]["avatarUrl"].as_str().map(ToOwned::to_owned),
+            body: node["body"].as_str().unwrap_or_default().to_string(),
+            created_at: node["createdAt"].as_str().unwrap_or_default().to_string(),
+            updated_at: node["updatedAt"].as_str().unwrap_or_default().to_string(),
+        })
+    }
+
+    /// Updates an issue comment, routing numeric IDs to REST and GraphQL node IDs to GraphQL.
+    pub async fn update_comment(
+        &self,
+        token: &str,
+        full_name: &str,
+        comment_id: &str,
+        body: &str,
+    ) -> AppResult<IssueComment> {
+        let trimmed = comment_id.trim();
+        if !trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_digit()) {
+            self.patch_comment_rest(token, full_name, trimmed, body)
+                .await
+        } else {
+            self.update_comment_graphql(token, trimmed, body).await
+        }
+    }
+
     pub async fn transfer_issue(
         &self,
         token: &str,

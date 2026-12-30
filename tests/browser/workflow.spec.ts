@@ -2,6 +2,7 @@ import { test, expect } from '@playwright/test';
 test('board, selection, AI review, and transfer cancellation', async ({page})=>{
   const errors:string[]=[]; page.on('pageerror',e=>errors.push(e.message));
   await page.goto('/');
+  await page.getByRole('button', { name: 'Mine', exact: true }).click();
   const cards=page.locator('[data-issue-id]'); await expect(cards.first()).toBeVisible();
   await cards.first().click({modifiers:['Control']});
   await expect(page.getByRole('region',{name:'Bulk actions'})).toBeVisible();
@@ -134,6 +135,7 @@ test('workspace animations follow the system motion preference', async ({ page }
 
 test('Today and its sidebar count stay personal across board filters', async ({ page }) => {
   await page.goto('/');
+  await page.getByRole('button', { name: 'Mine', exact: true }).click();
   const today = page.getByRole('button', { name: /^Today/ });
   await page.getByPlaceholder(/Filter by title/).fill('multi-currency');
   await expect(page.locator('[data-issue-id]')).toHaveCount(1);
@@ -147,6 +149,7 @@ test('Today and its sidebar count stay personal across board filters', async ({ 
 
 test('hover slides the timestamp left to reveal actions on the right in both views', async ({ page }) => {
   await page.goto('/');
+  await page.getByRole('button', { name: 'Mine', exact: true }).click();
   for (const mode of ['Grouped', 'Flat']) {
     await page.getByRole('radio', { name: mode }).click();
     const card = page.locator('[data-issue-id="iss-409"]');
@@ -195,6 +198,7 @@ test('Today opens drawers and confirms closure without leaving the view', async 
 
 test('a hidden issue can be closed from its inspector', async ({ page }) => {
   await page.goto('/');
+  await page.getByRole('button', { name: 'Mine', exact: true }).click();
   const card = page.locator('[data-issue-id="iss-409"]');
   await card.hover();
   await card.getByRole('button', { name: /Hide #409 locally/ }).click();
@@ -208,4 +212,120 @@ test('a hidden issue can be closed from its inspector', async ({ page }) => {
   await expect(page.locator('.issue-inspector')).toBeHidden();
   await page.getByRole('button', { name: /^Hidden/ }).click();
   await expect(drawer.getByText('No hidden issues')).toBeVisible();
+});
+
+test('board defaults to Mine, toggles to All, and keeps commented threads without @tag', async ({ page }) => {
+  await page.goto('/');
+  const mine = page.getByRole('button', { name: 'Mine', exact: true });
+  await expect(mine).toHaveAttribute('aria-pressed', 'true');
+  // Assigned issue visible, unrelated teammate issue hidden.
+  await expect(page.locator('[data-issue-id="iss-412"]')).toBeVisible();
+  await expect(page.locator('[data-issue-id="iss-409"]')).toHaveCount(0);
+
+  // Switch to All, comment in unassigned iss-115 without @tagging.
+  await mine.click();
+  await expect(mine).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.locator('[data-issue-id="iss-409"]')).toBeVisible();
+  await page.locator('[data-issue-id="iss-115"]').click();
+  await page.getByPlaceholder('Write a public GitHub comment...').fill('Checking contrast export details.');
+  await page.getByRole('button', { name: 'Comment', exact: true }).click();
+  await expect(page.locator('.issue-inspector')).toContainText('Checking contrast export details.');
+  await page.getByLabel('Close issue inspector').click();
+
+  // Toggle back to Mine: commented thread remains visible without @tag.
+  await mine.click();
+  await expect(mine).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('[data-issue-id="iss-115"]')).toBeVisible();
+  await expect(page.locator('[data-issue-id="iss-409"]')).toHaveCount(0);
+
+  // Also visible in Threads & mentions quick view.
+  await page.getByRole('button', { name: /Threads & mentions/ }).click();
+  await expect(page.locator('[data-issue-id="iss-115"]')).toBeVisible();
+});
+
+test('empty selected repo appears in Todo with +, pre-selects repo, and accepts transfer drops', async ({ page }) => {
+  await page.goto('/');
+  const todo = page.locator('section[aria-label="Todo column"]');
+  const emptyCard = todo.locator('[data-empty-repo-id="repo-scaffolding"]');
+  await expect(emptyCard).toBeVisible();
+  await expect(emptyCard).toContainText('scaffolding');
+  await expect(emptyCard).toContainText('0');
+
+  // Quick + pre-selects scaffolding in Create issue modal.
+  await emptyCard.getByRole('button', { name: 'Add issue in Utopiaspace/scaffolding' }).click();
+  await expect(page.locator('#create-issue-repo')).toHaveValue('repo-scaffolding');
+  await page.getByLabel('Close create issue dialog').click();
+
+  // Dragging an issue onto the empty repo card opens Transfer dialog targeting scaffolding.
+  const source = (await page.locator('[data-issue-id="iss-412"]').boundingBox())!;
+  const target = (await emptyCard.boundingBox())!;
+  await page.mouse.move(source.x + source.width / 2, source.y + source.height / 2);
+  await page.mouse.down();
+  for (let i = 1; i <= 15; i += 1) {
+    await page.mouse.move(
+      source.x + source.width / 2 + ((target.x + target.width / 2 - (source.x + source.width / 2)) * i) / 15,
+      source.y + source.height / 2 + ((target.y + target.height / 2 - (source.y + source.height / 2)) * i) / 15,
+    );
+    await page.waitForTimeout(15);
+  }
+  await page.waitForTimeout(150);
+  await expect(emptyCard).toContainText('Drop to transfer');
+  await page.mouse.up();
+  const dialog = page.getByRole('dialog', { name: 'Transfer issue to another repository' });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('option', { name: 'Utopiaspace/scaffolding' })).toHaveAttribute('aria-selected', 'true');
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+});
+
+test('inline comment editing works only for own comments, supports Escape, and shows edited', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('[data-issue-id="iss-412"]').click();
+  const comments = page.getByLabel('Issue comments');
+  const kpatelComment = comments.locator('article').filter({ hasText: '@kpatel' });
+  const mchenComment = comments.locator('article').filter({ hasText: '@mchen' });
+
+  // Teammate comment has no Edit button.
+  await kpatelComment.hover();
+  await expect(kpatelComment.getByRole('button', { name: 'Edit comment' })).toHaveCount(0);
+
+  // Own comment supports Escape cancel without closing inspector.
+  await mchenComment.hover();
+  await mchenComment.getByRole('button', { name: 'Edit comment' }).click();
+  const editor = mchenComment.getByLabel('Edit comment body');
+  await editor.fill('Temporary cancelled edit');
+  await editor.press('Escape');
+  await expect(editor).toHaveCount(0);
+  await expect(page.locator('.issue-inspector')).toBeVisible();
+  await expect(mchenComment).toContainText('Opened #418');
+
+  // Saving updates Markdown and displays edited indicator.
+  await mchenComment.hover();
+  await mchenComment.getByRole('button', { name: 'Edit comment' }).click();
+  await mchenComment.getByLabel('Edit comment body').fill('Updated **backoff** summary');
+  await mchenComment.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(mchenComment.locator('strong')).toHaveText('backoff');
+  await expect(mchenComment).toContainText('edited');
+});
+
+test('sync reloads newly arrived comments live without wiping an unsent draft', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('[data-issue-id="iss-412"]').click();
+  const draftEditor = page.getByLabel('New public GitHub comment');
+  await draftEditor.fill('My unsent reply');
+
+  await page.evaluate(() => {
+    const fn = (window as unknown as Record<string, (id: string, c: unknown) => void>)
+      .__kanbitQueueMockRemoteComment;
+    fn('iss-412', {
+      id: 'cmt-remote-live-1',
+      authorLogin: 'kpatel',
+      body: 'Live comment arrived during sync!',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+  });
+
+  await page.getByLabel('Sync now with GitHub').click();
+  await expect(page.getByLabel('Issue comments')).toContainText('Live comment arrived during sync!');
+  await expect(draftEditor).toHaveValue('My unsent reply');
 });

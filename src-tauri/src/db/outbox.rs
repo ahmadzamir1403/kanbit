@@ -5,12 +5,16 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
 use crate::error::AppResult;
-use crate::models::{AddCommentPayload, CreateIssuePayload, MoveStatusPayload, UpdateIssuePayload};
+use crate::models::{
+    AddCommentPayload, CreateIssuePayload, MoveStatusPayload, UpdateCommentPayload,
+    UpdateIssuePayload,
+};
 
 pub const ACTION_MOVE_STATUS: &str = "MOVE_STATUS";
 pub const ACTION_CREATE_ISSUE: &str = "CREATE_ISSUE";
 pub const ACTION_UPDATE_ISSUE: &str = "UPDATE_ISSUE";
 pub const ACTION_ADD_COMMENT: &str = "ADD_COMMENT";
+pub const ACTION_UPDATE_COMMENT: &str = "UPDATE_COMMENT";
 
 pub const STATUS_PENDING: &str = "PENDING";
 pub const STATUS_IN_FLIGHT: &str = "IN_FLIGHT";
@@ -80,6 +84,15 @@ pub fn claim_next_pending(conn: &Connection) -> AppResult<Option<OutboxJob>> {
              WHERE status = ?1
                AND NOT EXISTS (SELECT 1 FROM sync_outbox AS parent WHERE parent.action_type='CREATE_ISSUE'
                   AND json_extract(parent.payload_json,'$.localIssueId')=json_extract(sync_outbox.payload_json,'$.issueId'))
+               AND NOT (
+                  sync_outbox.action_type = 'UPDATE_COMMENT'
+                  AND EXISTS (
+                      SELECT 1 FROM sync_outbox AS parent
+                      WHERE parent.action_type = 'ADD_COMMENT'
+                        AND parent.status IN ('PENDING', 'IN_FLIGHT')
+                        AND json_extract(parent.payload_json, '$.localCommentId') = json_extract(sync_outbox.payload_json, '$.commentId')
+                  )
+               )
                AND (next_retry_at IS NULL OR next_retry_at <= ?2)
              ORDER BY id ASC
              LIMIT 1",
@@ -239,6 +252,12 @@ pub fn rollback_job(conn: &Connection, job: &OutboxJob) -> AppResult<bool> {
         ACTION_ADD_COMMENT => {
             let payload: AddCommentPayload = serde_json::from_str(&job.payload_json)?;
             if let Some(local_id) = payload.local_comment_id {
+                conn.execute(
+                    "UPDATE sync_outbox SET status = 'FAILED', last_error = 'Parent comment failed'
+                     WHERE status = 'PENDING' AND action_type = 'UPDATE_COMMENT'
+                       AND json_extract(payload_json, '$.commentId') = ?1",
+                    [&local_id],
+                )?;
                 let deleted =
                     conn.execute("DELETE FROM issue_comments WHERE id = ?1", [local_id])?;
                 if deleted > 0 {
@@ -251,6 +270,18 @@ pub fn rollback_job(conn: &Connection, job: &OutboxJob) -> AppResult<bool> {
             } else {
                 Ok(false)
             }
+        }
+        ACTION_UPDATE_COMMENT => {
+            let payload: UpdateCommentPayload = serde_json::from_str(&job.payload_json)?;
+            let updated = conn.execute(
+                "UPDATE issue_comments SET body = ?1, updated_at = ?2 WHERE id = ?3",
+                params![
+                    payload.previous_body,
+                    payload.previous_updated_at,
+                    payload.comment_id
+                ],
+            )?;
+            Ok(updated > 0)
         }
         _ => Ok(false),
     }
@@ -303,6 +334,55 @@ pub fn pending_issue_mutations(conn: &Connection) -> AppResult<HashSet<String>> 
         }
     }
     Ok(protected)
+}
+
+/// Returns the set of `comment_id`s that currently have a `PENDING` or `IN_FLIGHT`
+/// `UPDATE_COMMENT` mutation queued in `sync_outbox`.
+pub fn pending_comment_mutations(conn: &Connection) -> AppResult<HashSet<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT payload_json
+         FROM sync_outbox
+         WHERE status IN (?1, ?2)
+           AND action_type = ?3",
+    )?;
+    let rows = stmt.query_map(
+        params![STATUS_PENDING, STATUS_IN_FLIGHT, ACTION_UPDATE_COMMENT],
+        |row| row.get::<_, String>(0),
+    )?;
+
+    let mut protected = HashSet::new();
+    for item in rows {
+        if let Ok(payload) = serde_json::from_str::<UpdateCommentPayload>(&item?) {
+            protected.insert(payload.comment_id);
+        }
+    }
+    Ok(protected)
+}
+
+/// Returns `true` if another `PENDING` or `IN_FLIGHT` `UPDATE_COMMENT` job exists for `comment_id`.
+pub fn has_other_pending_comment_update(
+    conn: &Connection,
+    comment_id: &str,
+    excluded_job_id: i64,
+) -> AppResult<bool> {
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM sync_outbox
+            WHERE status IN (?1, ?2)
+              AND action_type = ?3
+              AND id != ?4
+              AND json_extract(payload_json, '$.commentId') = ?5
+        )",
+        params![
+            STATUS_PENDING,
+            STATUS_IN_FLIGHT,
+            ACTION_UPDATE_COMMENT,
+            excluded_job_id,
+            comment_id,
+        ],
+        |row| row.get(0),
+    )?;
+    Ok(exists)
 }
 
 #[cfg(test)]

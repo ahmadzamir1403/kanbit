@@ -38,6 +38,7 @@ import type { ExternalDragCompletedEvent, Issue } from '../lib/types';
 import { isIssueSnoozed, useWorkflow } from '../lib/workflow';
 import { useBoardStore } from '../store/boardStore';
 import { IssueRow } from './IssueRow';
+import { getEmptySelectedRepos } from './KanbanBoard';
 import { RepoGroupCard } from './RepoGroupCard';
 
 const externalPresses = new WeakSet<Event>();
@@ -300,6 +301,7 @@ export function WorkspaceDndProvider({ children }: { children: ReactNode }) {
   const [activeIssueId, setActiveIssueId] = useState<string | null>(null);
   const [activeGroup, setActiveGroup] = useState<{
     columnId: string;
+    repoId?: string;
     repoFullName: string;
   } | null>(null);
   const [overTransferTarget, setOverTransferTarget] = useState<{
@@ -468,6 +470,7 @@ export function WorkspaceDndProvider({ children }: { children: ReactNode }) {
     if (activeData?.type === 'repo-group') {
       setActiveGroup({
         columnId: String(activeData.columnId),
+        repoId: activeData.repoId ? String(activeData.repoId) : undefined,
         repoFullName: String(activeData.repoFullName),
       });
       setActiveIssueId(null);
@@ -566,6 +569,17 @@ export function WorkspaceDndProvider({ children }: { children: ReactNode }) {
         list.push(issue);
         grouped.set(issue.repoFullName, list);
       }
+      if (columnId === fallbackColumnId) {
+        const emptyRepos = getEmptySelectedRepos(
+          snapshot,
+          useBoardStore.getState().filter,
+        );
+        for (const repo of emptyRepos) {
+          if (!grouped.has(repo.fullName)) {
+            grouped.set(repo.fullName, []);
+          }
+        }
+      }
 
       const existingOrder = repoGroupOrder[columnId];
       const orderIndex = new Map<string, number>();
@@ -588,7 +602,8 @@ export function WorkspaceDndProvider({ children }: { children: ReactNode }) {
             (max, item) => (item.updatedAt > max ? item.updatedAt : max),
             '',
           );
-          return latestB.localeCompare(latestA);
+          if (latestA !== latestB) return latestB.localeCompare(latestA);
+          return a[0].toLowerCase().localeCompare(b[0].toLowerCase());
         })
         .map(([repo]) => repo);
 
@@ -741,6 +756,7 @@ export function WorkspaceDndProvider({ children }: { children: ReactNode }) {
             <div className="drag-preview pointer-events-none w-[332px]">
               <RepoGroupCard
                 columnId={activeGroup.columnId}
+                repoId={activeGroup.repoId}
                 repoFullName={activeGroup.repoFullName}
                 issues={activeGroupIssues}
                 isOverlay

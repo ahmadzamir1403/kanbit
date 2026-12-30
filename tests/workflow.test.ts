@@ -144,3 +144,36 @@ test('an older issue alerts for a new assignment, mention, and later replies', (
   assert.equal(state.summary.sequence, 3);
   assert.equal(collectActivity([reply], 'me', state.history, null, 6).summary.sequence, 3);
 });
+
+test('participated thread triggers reply in Today and dock without @tag or own comment in last 3', () => {
+  const other = { ...issue, id: 'thread-1', authorLogin: 'alex', assignees: [], body: 'No tag here', isPinned: false };
+  const trailingComments = [
+    { id: 'c4', authorLogin: 'bob', body: 'msg 4', createdAt: '2026-01-04T00:00:00Z', updatedAt: '2026-01-04T00:00:00Z' },
+    { id: 'c5', authorLogin: 'carol', body: 'msg 5', createdAt: '2026-01-05T00:00:00Z', updatedAt: '2026-01-05T00:00:00Z' },
+    { id: 'c6', authorLogin: 'alex', body: 'latest reply', createdAt: '2026-01-06T00:00:00Z', updatedAt: '2026-01-06T00:00:00Z' },
+  ];
+  const ctx = {
+    comments: trailingComments,
+    dependencies: { blocks: [], blockedBy: [] },
+    linkedPrs: [],
+    subIssues: [],
+  };
+  const now = Date.parse('2026-01-07T00:00:00Z');
+  // Without participation flag, unrelated trailing comments do not qualify.
+  assert.deepEqual(todayReasons(other, ctx, undefined, 'Todo', 'me', now, false), []);
+  // With participation flag, latest reply surfaces as 'reply' in Today and dock activity.
+  const reasons = todayReasons(other, ctx, undefined, 'Todo', 'me', now, true);
+  assert.deepEqual(reasons.map((r) => r.kind), ['reply']);
+  assert.equal(reasons[0].label, 'Reply from @alex');
+
+  const baseline = collectActivity([], 'me', null, null, 10);
+  const docked = collectActivity(
+    [{ issue: { ...other, isHidden: false }, comments: trailingComments, reasons, columnName: 'Todo' }],
+    'me',
+    baseline.history,
+    null,
+    20,
+  );
+  assert.equal(docked.summary.newCount, 1);
+  assert.equal(docked.summary.rows[0].reason, 'Replied to you');
+});

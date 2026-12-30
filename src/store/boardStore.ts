@@ -11,6 +11,7 @@ import {
   saveCustomBackgroundBlob,
 } from '../lib/appearance';
 import * as api from '../lib/tauri';
+import { useWorkflow } from '../lib/workflow';
 import type {
   AuthState,
   BoardFilter,
@@ -36,9 +37,38 @@ const DEFAULT_FILTER: BoardFilter = {
   repoIds: [],
   labels: [],
   assignee: null,
+  includeParticipated: false,
   unassigned: false,
   showHiddenRepos: false,
 };
+
+function getInitialFilter(): BoardFilter {
+  if (!api.isTauriRuntime() && api.initialAuth.authenticated && api.initialAuth.username) {
+    return {
+      ...DEFAULT_FILTER,
+      assignee: api.initialAuth.username,
+      includeParticipated: true,
+    };
+  }
+  return { ...DEFAULT_FILTER };
+}
+
+function sameRecentComments(
+  cached: IssueComment[],
+  recent: IssueComment[] | undefined,
+): boolean {
+  if (!recent || recent.length === 0) return true;
+  const tail = cached.slice(-recent.length);
+  if (tail.length !== recent.length) return false;
+  for (let i = 0; i < recent.length; i += 1) {
+    const a = tail[i];
+    const b = recent[i];
+    if (a.id !== b.id || a.updatedAt !== b.updatedAt || a.body !== b.body) {
+      return false;
+    }
+  }
+  return true;
+}
 
 function getInitialActiveView(): ActiveView {
   if (typeof window === 'undefined') return 'workspace';
@@ -84,6 +114,7 @@ function loadFilterPresets(): FilterPreset[] {
           : [],
         assignee:
           typeof item.filter.assignee === 'string' ? item.filter.assignee : null,
+        includeParticipated: Boolean(item.filter.includeParticipated),
         unassigned: Boolean(item.filter.unassigned),
         repoIds: Array.isArray(item.filter.repoIds)
           ? item.filter.repoIds.filter((r): r is string => typeof r === 'string')
@@ -296,6 +327,10 @@ let outboxBurstResetTimer: number | null = null;
 // Coalesce rapid board:updated events during streaming per-repo sync.
 let boardRefreshInFlight = false;
 let boardRefreshQueued = false;
+let detailRefreshInFlightId: string | null = null;
+let detailRefreshQueued = false;
+let lastObservedSyncTimestamp: string | null = null;
+let hasUserCustomizedAssigneeFilter = false;
 
 export interface RepoSyncEntry {
   repoId: string;
@@ -336,6 +371,7 @@ export interface BoardStoreState {
   selectedIssueDetail: IssueDetail | null;
   isCreateModalOpen: boolean;
   createModalDefaultColumnId: string | null;
+  createModalDefaultRepoId: string | null;
   isSettingsModalOpen: boolean;
   isCommandPaletteOpen: boolean;
   isClosedDrawerOpen: boolean;
@@ -377,6 +413,8 @@ export interface BoardStoreState {
   setFilter: (patch: Partial<BoardFilter>) => Promise<void>;
   toggleLabelFilter: (label: string) => Promise<void>;
   setAssigneeFilter: (login: string | null) => Promise<void>;
+  setIncludeParticipated: (include: boolean) => Promise<void>;
+  toggleMyWorkFilter: () => Promise<void>;
   toggleUnassignedFilter: () => Promise<void>;
   clearQuickFilters: () => Promise<void>;
   saveFilterPreset: (name: string) => FilterPreset | null;
@@ -406,6 +444,7 @@ export interface BoardStoreState {
   setCardDisplayMode: (mode: CardDisplayMode) => void;
   setActiveView: (view: ActiveView) => void;
   selectIssue: (issueId: string | null) => Promise<void>;
+  refreshSelectedIssueDetail: () => Promise<void>;
   moveIssue: (issueId: string, targetColumnId: string) => Promise<void>;
   pinIssue: (issueId: string) => Promise<void>;
   unpinIssue: (issueId: string) => Promise<void>;
@@ -415,13 +454,18 @@ export interface BoardStoreState {
   createIssue: (input: CreateIssueInput) => Promise<Issue | null>;
   updateIssue: (issueId: string, patch: IssuePatch) => Promise<Issue | null>;
   addComment: (issueId: string, body: string) => Promise<IssueComment | null>;
+  updateComment: (
+    issueId: string,
+    commentId: string,
+    body: string,
+  ) => Promise<IssueComment | null>;
   triggerSync: () => Promise<SyncReport | null>;
   updateSyncConfig: (config: SyncConfig) => Promise<void>;
   importGhCliAuth: () => Promise<AuthState | null>;
   setPatAuth: (token: string) => Promise<AuthState | null>;
   startDeviceFlowAuth: () => Promise<DeviceCodePrompt | null>;
   logoutAuth: () => Promise<void>;
-  openCreateModal: (columnId?: string | null) => void;
+  openCreateModal: (columnId?: string | null, repoId?: string | null) => void;
   closeCreateModal: () => void;
   openSettingsModal: () => void;
   closeSettingsModal: () => void;
@@ -441,13 +485,14 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
   snapshot: api.initialSnapshot,
   workspaceRevision: 0,
   auth: api.initialAuth,
-  filter: { ...DEFAULT_FILTER },
+  filter: getInitialFilter(),
   cardDisplayMode: 'grouped',
   activeView: getInitialActiveView(),
   selectedIssueId: null,
   selectedIssueDetail: null,
   isCreateModalOpen: false,
   createModalDefaultColumnId: null,
+  createModalDefaultRepoId: null,
   isSettingsModalOpen: false,
   isCommandPaletteOpen: false,
   isClosedDrawerOpen: false,
@@ -491,6 +536,13 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
     if (!listenersAttached) {
       listenersAttached = true;
       subscriptions.push(api.onSyncStatus((status) => {
+        const finishedNewSync =
+          status.state === 'idle' &&
+          Boolean(status.lastSyncedAt) &&
+          status.lastSyncedAt !== lastObservedSyncTimestamp;
+        if (finishedNewSync) {
+          lastObservedSyncTimestamp = status.lastSyncedAt;
+        }
         set((state) => ({
           snapshot: {
             ...state.snapshot,
@@ -501,6 +553,9 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
               ? { ...state.repoSyncProgress, active: false }
               : state.repoSyncProgress,
         }));
+        if (finishedNewSync && get().selectedIssueId) {
+          void get().refreshSelectedIssueDetail();
+        }
       }));
       subscriptions.push(api.onRepoSyncProgress((evt) => {
         set((state) => {
@@ -601,6 +656,14 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
           });
           outboxBurstToastIds.push(id);
         }
+
+        if (
+          (evt.actionType === 'ADD_COMMENT' || evt.actionType === 'UPDATE_COMMENT') &&
+          evt.issueId &&
+          evt.issueId === get().selectedIssueId
+        ) {
+          void get().refreshSelectedIssueDetail();
+        }
       }));
     }
 
@@ -608,7 +671,10 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
       // Display cached local SQLite issues immediately before any auth/network work.
       const initialRequest = ++snapshotRequest;
       const cached = await api.getBoardSnapshot(get().filter);
-      if (initialRequest === snapshotRequest) set({ snapshot: cached });
+      if (initialRequest === snapshotRequest) {
+        lastObservedSyncTimestamp = cached.syncStatus.lastSyncedAt ?? null;
+        set({ snapshot: cached });
+      }
       const [auth, savedBgUrl] = await Promise.all([
         api.authStatus(),
         loadCustomBackgroundUrl(),
@@ -625,13 +691,33 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
       if (nextAppearance !== currentAppearance) {
         saveAppearanceSettings(nextAppearance);
       }
-      const needsSnapshotRequery = auth.username !== cached.currentUser;
+      let nextFilter = get().filter;
+      let shouldApplyDefaultMine = false;
+      if (
+        !hasUserCustomizedAssigneeFilter &&
+        auth.authenticated &&
+        auth.username &&
+        (nextFilter.assignee !== auth.username || !nextFilter.includeParticipated)
+      ) {
+        nextFilter = {
+          ...nextFilter,
+          assignee: auth.username,
+          includeParticipated: true,
+        };
+        shouldApplyDefaultMine = true;
+        set({ filter: nextFilter });
+      }
+      const needsSnapshotRequery =
+        shouldApplyDefaultMine || auth.username !== cached.currentUser;
       const snapshot = needsSnapshotRequery
-        ? await api.getBoardSnapshot(get().filter)
+        ? await api.getBoardSnapshot(nextFilter)
         : cached;
+      if (needsSnapshotRequery) {
+        lastObservedSyncTimestamp = snapshot.syncStatus.lastSyncedAt ?? lastObservedSyncTimestamp;
+      }
       set({
         auth,
-        ...(initialRequest === snapshotRequest ? { snapshot } : {}),
+        ...(initialRequest === snapshotRequest || needsSnapshotRequery ? { snapshot } : {}),
         appearance: nextAppearance,
         customBackgroundUrl: savedBgUrl,
       });
@@ -665,6 +751,16 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
           deviceCodePrompt: auth.authenticated ? null : state.deviceCodePrompt,
         }));
         if (!wasAuthenticated && auth.authenticated) {
+          if (!hasUserCustomizedAssigneeFilter && auth.username) {
+            set((state) => ({
+              filter: {
+                ...state.filter,
+                assignee: auth.username,
+                includeParticipated: true,
+              },
+            }));
+            void get().refreshSnapshot();
+          }
           void get().triggerSync();
           void get().refreshClosedIssues();
         }
@@ -681,12 +777,19 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
         const updatedIssue = snapshot.issues.find((i) => i.id === selectedId);
         const currentDetail = get().selectedIssueDetail;
         if (updatedIssue && currentDetail && currentDetail.issue.id === selectedId) {
+          const detailChanged =
+            updatedIssue.updatedAt !== currentDetail.issue.updatedAt ||
+            (updatedIssue.commentsCount ?? 0) !== (currentDetail.issue.commentsCount ?? 0) ||
+            !sameRecentComments(currentDetail.comments, snapshot.recentComments?.[selectedId]);
           set({
             selectedIssueDetail: {
               ...currentDetail,
               issue: updatedIssue,
             },
           });
+          if (detailChanged) {
+            void get().refreshSelectedIssueDetail();
+          }
         }
       }
     } catch (err) {
@@ -818,8 +921,16 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
   },
 
   setFilter: async (patch) => {
+    const clearDefaultMineForQuickView =
+      patch.quickView &&
+      patch.quickView !== 'board' &&
+      patch.assignee === undefined &&
+      patch.includeParticipated === undefined;
     const nextFilter: BoardFilter = {
       ...get().filter,
+      ...(clearDefaultMineForQuickView
+        ? { assignee: null, includeParticipated: false }
+        : {}),
       ...patch,
     };
     set({ filter: nextFilter });
@@ -846,25 +957,71 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
   },
 
   setAssigneeFilter: async (login) => {
+    hasUserCustomizedAssigneeFilter = true;
     const trimmed = login?.trim() || null;
+    const currentUser = get().snapshot.currentUser;
+    const isMe = Boolean(
+      trimmed && currentUser && trimmed.toLowerCase() === currentUser.toLowerCase(),
+    );
+    const wasMe = Boolean(
+      get().filter.assignee &&
+        currentUser &&
+        get().filter.assignee!.toLowerCase() === currentUser.toLowerCase(),
+    );
     await get().setFilter({
       assignee: trimmed,
+      includeParticipated: isMe
+        ? wasMe
+          ? Boolean(get().filter.includeParticipated)
+          : true
+        : false,
       unassigned: trimmed ? false : get().filter.unassigned,
     });
   },
 
+  setIncludeParticipated: async (include) => {
+    hasUserCustomizedAssigneeFilter = true;
+    await get().setFilter({ includeParticipated: include });
+  },
+
+  toggleMyWorkFilter: async () => {
+    const currentUser = get().snapshot.currentUser;
+    if (!currentUser) return;
+    hasUserCustomizedAssigneeFilter = true;
+    const isMineActive =
+      get().filter.assignee?.toLowerCase() === currentUser.toLowerCase();
+    if (isMineActive) {
+      await get().setFilter({
+        assignee: null,
+        includeParticipated: false,
+        unassigned: false,
+      });
+    } else {
+      await get().setFilter({
+        quickView: 'board',
+        assignee: currentUser,
+        includeParticipated: true,
+        unassigned: false,
+      });
+    }
+  },
+
   toggleUnassignedFilter: async () => {
+    hasUserCustomizedAssigneeFilter = true;
     const nextUnassigned = !get().filter.unassigned;
     await get().setFilter({
       unassigned: nextUnassigned,
       assignee: nextUnassigned ? null : get().filter.assignee,
+      includeParticipated: nextUnassigned ? false : get().filter.includeParticipated,
     });
   },
 
   clearQuickFilters: async () => {
+    hasUserCustomizedAssigneeFilter = true;
     await get().setFilter({
       labels: [],
       assignee: null,
+      includeParticipated: false,
       unassigned: false,
       search: '',
     });
@@ -880,6 +1037,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
       filter: {
         labels: [...filter.labels],
         assignee: filter.assignee,
+        includeParticipated: Boolean(filter.includeParticipated),
         unassigned: Boolean(filter.unassigned),
         repoIds: [...filter.repoIds],
         search: filter.search,
@@ -899,9 +1057,11 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
   applyFilterPreset: async (id) => {
     const preset = get().filterPresets.find((p) => p.id === id);
     if (!preset) return;
+    hasUserCustomizedAssigneeFilter = true;
     await get().setFilter({
       labels: [...preset.filter.labels],
       assignee: preset.filter.assignee ?? null,
+      includeParticipated: Boolean(preset.filter.includeParticipated),
       unassigned: Boolean(preset.filter.unassigned),
       repoIds: [...preset.filter.repoIds],
       search: preset.filter.search,
@@ -1308,6 +1468,57 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
     }
   },
 
+  refreshSelectedIssueDetail: async () => {
+    const selectedId = get().selectedIssueId;
+    if (!selectedId) return;
+    if (detailRefreshInFlightId === selectedId) {
+      detailRefreshQueued = true;
+      return;
+    }
+    detailRefreshInFlightId = selectedId;
+    try {
+      const detail = await api.getIssueDetail(selectedId);
+      if (get().selectedIssueId !== selectedId) return;
+      set((state) => ({
+        selectedIssueDetail: detail,
+        snapshot: {
+          ...state.snapshot,
+          issues: state.snapshot.issues.map((i) =>
+            i.id === selectedId
+              ? { ...i, hasNewComments: false, newCommentsCount: 0 }
+              : i,
+          ),
+        },
+      }));
+      useWorkflow.setState((s) => {
+        const prev = s.contexts[selectedId];
+        return {
+          contexts: {
+            ...s.contexts,
+            [selectedId]: {
+              dependencies:
+                detail.issue.dependencies ??
+                prev?.dependencies ?? { blocks: [], blockedBy: [] },
+              comments: detail.comments,
+              linkedPrs: detail.issue.linkedPrs,
+              subIssues: detail.issue.subIssues,
+            },
+          },
+        };
+      });
+    } catch {
+      // Silent background refresh; keep existing comments intact on transient errors.
+    } finally {
+      const shouldReplay =
+        detailRefreshQueued && get().selectedIssueId === selectedId;
+      detailRefreshInFlightId = null;
+      detailRefreshQueued = false;
+      if (shouldReplay) {
+        void get().refreshSelectedIssueDetail();
+      }
+    }
+  },
+
   moveIssue: async (issueId, targetColumnId) => {
     const prevSnapshot = get().snapshot;
     const targetIssue = prevSnapshot.issues.find((i) => i.id === issueId);
@@ -1460,7 +1671,11 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
     try {
       const created = await api.createIssue(input);
       await get().refreshSnapshot();
-      set({ isCreateModalOpen: false, createModalDefaultColumnId: null });
+      set({
+        isCreateModalOpen: false,
+        createModalDefaultColumnId: null,
+        createModalDefaultRepoId: null,
+      });
       return created;
     } catch (err) {
       const message = extractErrorMessage(err, 'Unable to create issue');
@@ -1538,17 +1753,95 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
       const comment = await api.addIssueComment(issueId, trimmed);
       const currentDetail = get().selectedIssueDetail;
       if (currentDetail && currentDetail.issue.id === issueId) {
+        const nextComments = [...currentDetail.comments, comment];
         set({
           selectedIssueDetail: {
             ...currentDetail,
-            comments: [...currentDetail.comments, comment],
+            comments: nextComments,
           },
+        });
+        useWorkflow.setState((s) => {
+          const prev = s.contexts[issueId];
+          if (!prev) return s;
+          return {
+            contexts: {
+              ...s.contexts,
+              [issueId]: { ...prev, comments: nextComments },
+            },
+          };
         });
       }
       return comment;
     } catch (err) {
       const message = extractErrorMessage(err, 'Unable to post comment');
       get().pushToast({ kind: 'error', title: 'Comment failed', message });
+      return null;
+    }
+  },
+
+  updateComment: async (issueId, commentId, body) => {
+    const trimmed = body.trim();
+    if (!trimmed) return null;
+    const prevDetail = get().selectedIssueDetail;
+    const prevContext = useWorkflow.getState().contexts[issueId];
+    const nowIso = new Date().toISOString();
+
+    if (prevDetail && prevDetail.issue.id === issueId) {
+      const optimisticComments = prevDetail.comments.map((c) =>
+        c.id === commentId ? { ...c, body: trimmed, updatedAt: nowIso } : c,
+      );
+      set({
+        selectedIssueDetail: {
+          ...prevDetail,
+          comments: optimisticComments,
+        },
+      });
+      if (prevContext) {
+        useWorkflow.setState((s) => ({
+          contexts: {
+            ...s.contexts,
+            [issueId]: { ...prevContext, comments: optimisticComments },
+          },
+        }));
+      }
+    }
+
+    try {
+      const updated = await api.updateIssueComment(issueId, commentId, trimmed);
+      const currentDetail = get().selectedIssueDetail;
+      if (currentDetail && currentDetail.issue.id === issueId) {
+        const nextComments = currentDetail.comments.map((c) =>
+          c.id === commentId ? updated : c,
+        );
+        set({
+          selectedIssueDetail: {
+            ...currentDetail,
+            comments: nextComments,
+          },
+        });
+        useWorkflow.setState((s) => {
+          const ctx = s.contexts[issueId];
+          if (!ctx) return s;
+          return {
+            contexts: {
+              ...s.contexts,
+              [issueId]: { ...ctx, comments: nextComments },
+            },
+          };
+        });
+      }
+      return updated;
+    } catch (err) {
+      if (prevDetail && get().selectedIssueId === issueId) {
+        set({ selectedIssueDetail: prevDetail });
+      }
+      if (prevContext) {
+        useWorkflow.setState((s) => ({
+          contexts: { ...s.contexts, [issueId]: prevContext },
+        }));
+      }
+      const message = extractErrorMessage(err, 'Unable to update comment');
+      get().pushToast({ kind: 'error', title: 'Comment edit failed', message });
       return null;
     }
   },
@@ -1567,6 +1860,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
     try {
       const report = await api.triggerManualSync();
       if (!api.isTauriRuntime()) await get().refreshSnapshot();
+      if (get().selectedIssueId) void get().refreshSelectedIssueDetail();
       if (get().isClosedDrawerOpen) void get().refreshClosedIssues();
       return report;
     } catch (err) {
@@ -1622,7 +1916,18 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
   importGhCliAuth: async () => {
     try {
       const auth = await api.authImportGhCli();
-      set({ auth, deviceCodePrompt: null });
+      set((state) => ({
+        auth,
+        deviceCodePrompt: null,
+        filter:
+          !hasUserCustomizedAssigneeFilter && auth.username
+            ? {
+                ...state.filter,
+                assignee: auth.username,
+                includeParticipated: true,
+              }
+            : state.filter,
+      }));
       // Rust already hydrated repos/projects into SQLite; show them and stream issues immediately.
       await get().refreshSnapshot();
       void get().triggerSync();
@@ -1643,7 +1948,18 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
   setPatAuth: async (token) => {
     try {
       const auth = await api.authSetPat(token);
-      set({ auth, deviceCodePrompt: null });
+      set((state) => ({
+        auth,
+        deviceCodePrompt: null,
+        filter:
+          !hasUserCustomizedAssigneeFilter && auth.username
+            ? {
+                ...state.filter,
+                assignee: auth.username,
+                includeParticipated: true,
+              }
+            : state.filter,
+      }));
       await get().refreshSnapshot();
       void get().triggerSync();
       void get().refreshClosedIssues();
@@ -1690,6 +2006,8 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
         return;
       }
       hasLoadedClosedOnce = false;
+      hasUserCustomizedAssigneeFilter = false;
+      lastObservedSyncTimestamp = null;
       set({
         auth: {
           authenticated: false,
@@ -1698,6 +2016,7 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
           avatarUrl: null,
           scopes: [],
         },
+        filter: { ...DEFAULT_FILTER },
         closedIssues: [],
         deviceCodePrompt: null,
       });
@@ -1709,16 +2028,21 @@ export const useBoardStore = create<BoardStoreState>((set, get) => ({
     }
   },
 
-  openCreateModal: (columnId = null) => {
-    if (get().isCreateModalOpen) return get().closeCreateModal();
+  openCreateModal: (columnId = null, repoId = null) => {
+    if (get().isCreateModalOpen && !repoId) return get().closeCreateModal();
     set({
       isCreateModalOpen: true,
       createModalDefaultColumnId: columnId ?? null,
+      createModalDefaultRepoId: repoId ?? null,
     });
   },
 
   closeCreateModal: () => {
-    set({ isCreateModalOpen: false, createModalDefaultColumnId: null });
+    set({
+      isCreateModalOpen: false,
+      createModalDefaultColumnId: null,
+      createModalDefaultRepoId: null,
+    });
   },
 
   openSettingsModal: () => {

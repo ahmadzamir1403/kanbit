@@ -2,12 +2,20 @@ import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Download,
+  ExternalLink,
   Loader2,
   RefreshCw,
   X,
 } from 'lucide-react';
 import type { Update } from '@tauri-apps/plugin-updater';
-import { isTauriRuntime } from '../lib/tauri';
+import {
+  getAppInstallInfo,
+  isTauriRuntime,
+  launchInstalledApp,
+  openExternalUrl,
+} from '../lib/tauri';
+import type { AppInstallInfo } from '../lib/types';
+import { useBoardStore } from '../store/boardStore';
 
 type UpdatePhase =
   | 'idle'
@@ -19,66 +27,140 @@ type UpdatePhase =
 
 const INITIAL_CHECK_DELAY_MS = 4_000;
 const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1_000;
+const SKIPPED_UPDATE_KEY = 'kanbit:skipped-update-version:v1';
+
+function getSkippedVersion(): string | null {
+  try {
+    return window.localStorage.getItem(SKIPPED_UPDATE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function setSkippedVersion(version: string): void {
+  try {
+    window.localStorage.setItem(SKIPPED_UPDATE_KEY, version);
+  } catch {
+    // Ignore storage quota or private-mode failures.
+  }
+}
 
 function formatMegabytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 export function UpdateNotice() {
+  const pushToast = useBoardStore((s) => s.pushToast);
   const [phase, setPhase] = useState<UpdatePhase>('idle');
   const [update, setUpdate] = useState<Update | null>(null);
+  const [installInfo, setInstallInfo] = useState<AppInstallInfo | null>(null);
   const [downloadedBytes, setDownloadedBytes] = useState(0);
   const [totalBytes, setTotalBytes] = useState<number | null>(null);
   const [errorMessage, setErrorMessage] = useState('');
 
   const updateRef = useRef<Update | null>(null);
+  const installInfoRef = useRef<AppInstallInfo | null>(null);
   const dismissedVersionRef = useRef<string | null>(null);
   const checkingRef = useRef(false);
 
   useEffect(() => {
-    if (!isTauriRuntime() || import.meta.env.DEV) return;
+    if (!isTauriRuntime()) return;
 
     let cancelled = false;
 
-    const checkForUpdate = async () => {
-      if (cancelled || checkingRef.current || updateRef.current) return;
+    const loadInstallInfo = async (): Promise<AppInstallInfo | null> => {
+      if (installInfoRef.current) return installInfoRef.current;
+      try {
+        const info = await getAppInstallInfo();
+        if (!cancelled) {
+          installInfoRef.current = info;
+          setInstallInfo(info);
+        }
+        return info;
+      } catch (err) {
+        console.debug('[updater] Failed to detect install kind:', err);
+        return null;
+      }
+    };
+
+    const checkForUpdate = async (manual = false) => {
+      if (cancelled || checkingRef.current) return;
+      if (updateRef.current && !manual) return;
+      if (!manual && import.meta.env.DEV) return;
       checkingRef.current = true;
       try {
+        const info = await loadInstallInfo();
         const { check } = await import('@tauri-apps/plugin-updater');
         const found = await check({ timeout: 30_000 });
-        if (!found) return;
+        if (!found || (info && found.version === info.version)) {
+          if (found) await found.close();
+          if (manual) {
+            pushToast({
+              kind: 'info',
+              title: info
+                ? `Kanbit v${info.version} is up to date`
+                : 'Kanbit is up to date',
+            });
+          }
+          return;
+        }
 
+        const isSelfUpdatable = info ? info.supportsSelfUpdate : true;
         if (
           cancelled ||
-          updateRef.current ||
-          dismissedVersionRef.current === found.version
+          (!manual &&
+            (updateRef.current ||
+              dismissedVersionRef.current === found.version ||
+              (!isSelfUpdatable && getSkippedVersion() === found.version)))
         ) {
           await found.close();
           return;
         }
 
+        if (updateRef.current) {
+          await updateRef.current.close().catch(() => {});
+        }
         updateRef.current = found;
         setUpdate(found);
+        setErrorMessage('');
         setPhase('available');
       } catch (err) {
-        // Update checks are best-effort; offline or rate-limited checks stay silent.
         console.debug('[updater] Update check failed:', err);
+        if (manual) {
+          pushToast({
+            kind: 'error',
+            title: 'Update check failed',
+            message: err instanceof Error ? err.message : 'Unable to reach GitHub Releases.',
+          });
+        }
       } finally {
         checkingRef.current = false;
       }
     };
 
-    const initialTimer = window.setTimeout(() => {
-      void checkForUpdate();
-    }, INITIAL_CHECK_DELAY_MS);
-    const interval = window.setInterval(() => {
-      void checkForUpdate();
-    }, CHECK_INTERVAL_MS);
+    const handleManualCheck = () => {
+      void checkForUpdate(true);
+    };
+    window.addEventListener('kanbit:check-updates', handleManualCheck);
+
+    void loadInstallInfo();
+
+    let initialTimer: number | undefined;
+    let interval: number | undefined;
+    if (!import.meta.env.DEV) {
+      initialTimer = window.setTimeout(() => {
+        void checkForUpdate(false);
+      }, INITIAL_CHECK_DELAY_MS);
+      interval = window.setInterval(() => {
+        void checkForUpdate(false);
+      }, CHECK_INTERVAL_MS);
+    }
 
     return () => {
       cancelled = true;
-      window.clearTimeout(initialTimer);
-      window.clearInterval(interval);
+      window.removeEventListener('kanbit:check-updates', handleManualCheck);
+      if (initialTimer !== undefined) window.clearTimeout(initialTimer);
+      if (interval !== undefined) window.clearInterval(interval);
       const pending = updateRef.current;
       updateRef.current = null;
       if (pending) {
@@ -87,7 +169,7 @@ export function UpdateNotice() {
         });
       }
     };
-  }, []);
+  }, [pushToast]);
 
   const closePendingUpdate = () => {
     const pending = updateRef.current;
@@ -107,6 +189,42 @@ export function UpdateNotice() {
     setUpdate(null);
     setErrorMessage('');
     setPhase('idle');
+  };
+
+  const handleSkipVersion = () => {
+    if (updateRef.current) {
+      setSkippedVersion(updateRef.current.version);
+      dismissedVersionRef.current = updateRef.current.version;
+    }
+    closePendingUpdate();
+    setUpdate(null);
+    setErrorMessage('');
+    setPhase('idle');
+  };
+
+  const handleDownloadRelease = async () => {
+    if (!update) return;
+    try {
+      await openExternalUrl(
+        `https://github.com/ahmadzamir1403/kanbit/releases/tag/v${update.version}`,
+      );
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Unable to open release page.',
+      );
+      setPhase('error');
+    }
+  };
+
+  const handleOpenInstalled = async () => {
+    try {
+      await launchInstalledApp();
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Unable to launch installed Kanbit.',
+      );
+      setPhase('error');
+    }
   };
 
   const relaunchApp = async () => {
@@ -174,10 +292,17 @@ export function UpdateNotice() {
       : null;
   const isBusy = phase === 'downloading' || phase === 'installing';
   const canDismiss = phase === 'available' || phase === 'error';
+  const supportsSelfUpdate = installInfo ? installInfo.supportsSelfUpdate : true;
+  const isPortableWithInstall =
+    installInfo?.installKind === 'portable' && Boolean(installInfo.installedExePath);
 
   let title = `Kanbit ${update.version} is available`;
   let description = 'Install the update and restart to get the latest improvements.';
-  if (phase === 'downloading') {
+  if (phase === 'available' && !supportsSelfUpdate) {
+    description = isPortableWithInstall
+      ? 'Portable builds cannot self-update. Open the installed copy instead.'
+      : `Auto-update is unavailable for ${installInfo?.installKind === 'msi' ? 'MSI' : 'portable'} builds.`;
+  } else if (phase === 'downloading') {
     title = 'Downloading update…';
     description =
       totalBytes && totalBytes > 0
@@ -273,7 +398,7 @@ export function UpdateNotice() {
         )}
 
         <div className="flex items-center justify-end gap-2">
-          {phase === 'available' && (
+          {phase === 'available' && supportsSelfUpdate && (
             <>
               <button
                 type="button"
@@ -289,6 +414,53 @@ export function UpdateNotice() {
               >
                 <Download className="h-3.5 w-3.5" aria-hidden="true" />
                 Update &amp; restart
+              </button>
+            </>
+          )}
+
+          {phase === 'available' && !supportsSelfUpdate && isPortableWithInstall && (
+            <>
+              <button
+                type="button"
+                onClick={handleLater}
+                className="h-8 rounded-md px-3 text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+              >
+                Later
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleDownloadRelease()}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-[13px] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+              >
+                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                Download
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleOpenInstalled()}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 text-[13px] font-medium text-white hover:bg-[var(--accent-hover)]"
+              >
+                Open installed Kanbit
+              </button>
+            </>
+          )}
+
+          {phase === 'available' && !supportsSelfUpdate && !isPortableWithInstall && (
+            <>
+              <button
+                type="button"
+                onClick={handleSkipVersion}
+                className="h-8 rounded-md px-3 text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+              >
+                Skip v{update.version}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleDownloadRelease()}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 text-[13px] font-medium text-white hover:bg-[var(--accent-hover)]"
+              >
+                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                Download release
               </button>
             </>
           )}

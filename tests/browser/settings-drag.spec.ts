@@ -49,6 +49,7 @@ test('token help explains CLI sign-in and links to the installer without exposin
 
 test('only a stationary 0.5-second hold enables an external drop', async ({ page }) => {
   await page.goto('/');
+  await page.getByRole('button', { name: 'Mine', exact: true }).click();
   await page.evaluate(() => {
     Object.defineProperty(navigator, 'clipboard', { value: {
       writeText: async (text: string) => { document.body.dataset.copied = text; },
@@ -122,6 +123,7 @@ test('only a stationary 0.5-second hold enables an external drop', async ({ page
 
 test('Escape cancels pending and armed holds, and releasing inside leaves the issue in place', async ({ page }) => {
   await page.goto('/');
+  await page.getByRole('button', { name: 'Mine', exact: true }).click();
   await page.emulateMedia({ reducedMotion: 'reduce' });
   const card = page.locator('[data-issue-id="iss-409"]').first();
   await card.scrollIntoViewIfNeeded();

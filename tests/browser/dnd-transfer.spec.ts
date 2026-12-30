@@ -34,6 +34,7 @@ test('drop on same-owner repo group transfers the issue into that repo group', a
   page.on('pageerror', (error) => errors.push(error.message));
 
   await page.goto('/');
+  await page.getByRole('button', { name: 'Mine', exact: true }).click();
   await page.waitForSelector('[data-issue-id="iss-409"]');
   await page.waitForTimeout(400);
 
@@ -174,6 +175,7 @@ test('dropping on another column still moves status without opening the transfer
   page.on('pageerror', (error) => errors.push(error.message));
 
   await page.goto('/');
+  await page.getByRole('button', { name: 'Mine', exact: true }).click();
   await page.waitForSelector('[data-issue-id="iss-409"]');
   await page.waitForTimeout(400);
 
@@ -203,6 +205,7 @@ test('dropping on another column still moves status without opening the transfer
 
 test('empty columns expand on drag and reveal pin and close targets', async ({ page }) => {
   await page.goto('/');
+  await page.getByRole('button', { name: 'Mine', exact: true }).click();
   const card = page.locator('[data-issue-id="iss-409"]');
   await expect(card).toBeVisible();
   await page.getByPlaceholder(/Filter by title/).fill('multi-currency');
@@ -226,6 +229,7 @@ test('empty columns expand on drag and reveal pin and close targets', async ({ p
 
 test('toolbar drop targets pin immediately and confirm before closing', async ({ page }) => {
   await page.goto('/');
+  await page.getByRole('button', { name: 'Mine', exact: true }).click();
   const card = page.locator('[data-issue-id="iss-409"]');
   await expect(card).toBeVisible();
   for (const label of ['Drop to pin', 'Drop to close']) {
@@ -249,6 +253,7 @@ test('toolbar drop targets pin immediately and confirm before closing', async ({
 
 test('drag preview trails pointer motion, settles and respects reduced motion', async ({ page }) => {
   await page.goto('/');
+  await page.getByRole('button', { name: 'Mine', exact: true }).click();
   const card = page.locator('[data-issue-id="iss-409"]');
   await expect(card).toBeVisible();
   for (const reducedMotion of ['no-preference', 'reduce'] as const) {

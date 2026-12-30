@@ -970,6 +970,16 @@ export function createInitialMockSnapshot(): BoardSnapshot {
   );
   const currentUserLower = MOCK_CURRENT_USER.toLowerCase();
   const handle = `@${currentUserLower}`;
+  const participatedIds = Array.from(
+    new Set(
+      Object.entries(MOCK_COMMENTS_BY_ISSUE)
+        .filter(([, comments]) =>
+          comments.some((c) => c.authorLogin.toLowerCase() === currentUserLower),
+        )
+        .map(([id]) => id),
+    ),
+  ).sort();
+  const participatedSet = new Set(participatedIds);
 
   return {
     columns: MOCK_COLUMNS.map((c) => ({ ...c })),
@@ -979,6 +989,7 @@ export function createInitialMockSnapshot(): BoardSnapshot {
     pinnedIssueIds: MOCK_ISSUES.filter((i) => i.isPinned && i.state === 'OPEN').map(
       (i) => i.id,
     ),
+    participatedIssueIds: participatedIds,
     hiddenIssueCount: 0,
     syncConfig: {
       ...MOCK_SYNC_CONFIG,
@@ -1000,7 +1011,7 @@ export function createInitialMockSnapshot(): BoardSnapshot {
         const inComments = (MOCK_COMMENTS_BY_ISSUE[i.id] ?? []).some((c) =>
           c.body.toLowerCase().includes(handle),
         );
-        return inTitle || inBody || inComments;
+        return inTitle || inBody || inComments || participatedSet.has(i.id);
       }).length,
     },
   };

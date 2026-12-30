@@ -42,6 +42,8 @@ export function QuickFilterBar({ children, hidden }: { children: ReactNode; hidd
 
   const toggleLabelFilter = useBoardStore((s) => s.toggleLabelFilter);
   const setAssigneeFilter = useBoardStore((s) => s.setAssigneeFilter);
+  const setIncludeParticipated = useBoardStore((s) => s.setIncludeParticipated);
+  const toggleMyWorkFilter = useBoardStore((s) => s.toggleMyWorkFilter);
   const toggleUnassignedFilter = useBoardStore((s) => s.toggleUnassignedFilter);
   const clearQuickFilters = useBoardStore((s) => s.clearQuickFilters);
   const saveFilterPreset = useBoardStore((s) => s.saveFilterPreset);
@@ -175,9 +177,15 @@ export function QuickFilterBar({ children, hidden }: { children: ReactNode; hidd
       .sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
   }, [snapshot.issues, snapshot.currentUser, filter.assignee]);
 
+  const isMeSelected = Boolean(
+    snapshot.currentUser &&
+      filter.assignee?.toLowerCase() === snapshot.currentUser.toLowerCase(),
+  );
+
   const hasActiveQuickFilter =
     filter.labels.length > 0 ||
     filter.assignee !== null ||
+    Boolean(filter.includeParticipated) ||
     Boolean(filter.unassigned) ||
     filter.search.trim().length > 0;
 
@@ -311,6 +319,26 @@ export function QuickFilterBar({ children, hidden }: { children: ReactNode; hidd
 
       {/* Board tools and saved filters */}
       <div className="flex flex-wrap items-center gap-1.5">
+        {snapshot.currentUser && (
+          <button
+            type="button"
+            aria-pressed={isMeSelected}
+            onClick={() => void toggleMyWorkFilter()}
+            title={
+              isMeSelected
+                ? 'Showing your issues & threads — click for all issues'
+                : 'Filter to your issues & comment threads'
+            }
+            className={[
+              'inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-[13px] ui-transition-colors',
+              isMeSelected
+                ? 'border-[var(--accent-border)] bg-[var(--accent-subtle)] font-medium text-[var(--text-primary)]'
+                : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]',
+            ].join(' ')}
+          >
+            <span>Mine</span>
+          </button>
+        )}
         {children}
         <button
           type="button"
@@ -388,6 +416,18 @@ export function QuickFilterBar({ children, hidden }: { children: ReactNode; hidd
                   <UserX className="h-3.5 w-3.5 shrink-0" />
                   <span>Unassigned</span>
                 </button>
+
+                {isMeSelected && (
+                  <label className="flex w-full cursor-pointer items-center gap-2 px-0.5 pt-0.5 text-[13px] text-[var(--text-secondary)]">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(filter.includeParticipated)}
+                      onChange={(e) => void setIncludeParticipated(e.target.checked)}
+                      className="h-3.5 w-3.5 rounded accent-[var(--accent)]"
+                    />
+                    <span>Include comment threads</span>
+                  </label>
+                )}
 
               </div>
               <p className="px-3 pt-2 text-[13px] font-medium">Presets</p>

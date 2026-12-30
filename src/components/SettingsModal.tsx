@@ -17,8 +17,13 @@ import {
   X,
 } from 'lucide-react';
 import type { BackgroundPreset, ThemeId } from '../lib/appearance';
-import { openExternalUrl } from '../lib/tauri';
-import type { Repository, SyncConfig, SyncMode } from '../lib/types';
+import {
+  getAppInstallInfo,
+  isTauriRuntime,
+  launchInstalledApp,
+  openExternalUrl,
+} from '../lib/tauri';
+import type { AppInstallInfo, Repository, SyncConfig, SyncMode } from '../lib/types';
 import { useBoardStore } from '../store/boardStore';
 
 const THEME_OPTIONS: Array<{
@@ -122,8 +127,22 @@ export function SettingsModal() {
   const [copiedCode, setCopiedCode] = useState(false);
   const [isImportingBg, setIsImportingBg] = useState(false);
   const [isDraggingImage, setIsDraggingImage] = useState(false);
+  const [installInfo, setInstallInfo] = useState<AppInstallInfo | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const wasOpenRef = useRef(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let active = true;
+    void getAppInstallInfo()
+      .then((info) => {
+        if (active) setInstallInfo(info);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isOpen]);
 
   // Initialize draft settings only on closed -> open transition so background syncs
   // or remote catalog refreshes do not wipe unsaved edits, repo search, or PAT input.
@@ -1038,6 +1057,69 @@ export function SettingsModal() {
                   })}
                 </div>
               )}
+            </div>
+          </section>
+
+          {/* Section 5: About & updates */}
+          <section
+            aria-label="About and updates"
+            className="space-y-2.5 border-t border-[var(--border-subtle)] pt-5"
+          >
+            <h3 className="text-[14px] font-semibold text-[var(--text-primary)]">
+              About &amp; updates
+            </h3>
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5 py-2.5">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="font-medium text-[var(--text-primary)]">
+                  Kanbit v{installInfo?.version ?? '0.9.3'}
+                </span>
+                {installInfo && (
+                  <span className="rounded-full border border-[var(--border-default)] bg-[var(--bg-surface-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
+                    {installInfo.installKind === 'portable'
+                      ? 'Portable'
+                      : installInfo.installKind === 'msi'
+                        ? 'MSI'
+                        : installInfo.installKind === 'preview'
+                          ? 'Preview'
+                          : 'Installed'}
+                  </span>
+                )}
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                {installInfo?.installKind === 'portable' &&
+                  installInfo.installedExePath && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void launchInstalledApp().catch((err) => {
+                          useBoardStore.getState().pushToast({
+                            kind: 'error',
+                            title: 'Launch failed',
+                            message:
+                              err instanceof Error
+                                ? err.message
+                                : 'Unable to launch installed Kanbit.',
+                          });
+                        })
+                      }
+                      className="inline-flex h-8 items-center rounded-md bg-[var(--accent)] px-3 text-[13px] font-medium text-white hover:bg-[var(--accent-hover)] ui-transition-colors"
+                    >
+                      Switch to installed app
+                    </button>
+                  )}
+                {isTauriRuntime() && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      window.dispatchEvent(new CustomEvent('kanbit:check-updates'))
+                    }
+                    className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface-elevated)] px-2.5 text-[13px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] ui-transition-colors"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    <span>Check for updates</span>
+                  </button>
+                )}
+              </div>
             </div>
           </section>
         </div>

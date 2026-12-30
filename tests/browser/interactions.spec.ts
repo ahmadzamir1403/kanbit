@@ -111,10 +111,29 @@ test('sync core tracks progress and honors reduced motion', async ({ page }) => 
   await page.goto('/');
   const core = page.locator('.sync-core');
   await expect(core).toHaveAttribute('data-state', 'idle');
+  const burstAnim = page.evaluate(
+    () =>
+      new Promise<string>((resolve) => {
+        const core = document.querySelector('.sync-core')!;
+        const check = () => {
+          const burst = core.querySelector('.burst');
+          if (burst) {
+            resolve(getComputedStyle(burst).animationName);
+            return true;
+          }
+          return false;
+        };
+        if (check()) return;
+        const obs = new MutationObserver(() => {
+          if (check()) obs.disconnect();
+        });
+        obs.observe(core, { childList: true });
+      }),
+  );
   await page.getByLabel('Sync now with GitHub').click();
   await expect(core).toHaveAttribute('data-state', 'syncing');
   await expect(core.locator('.orbit')).toHaveCSS('animation-name', 'hud-orbit');
-  await expect(core.locator('.burst')).toHaveCSS('animation-name', 'hud-lock-burst');
+  expect(await burstAnim).toBe('hud-lock-burst');
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.getByLabel('Sync now with GitHub').click();
   await expect(core).toHaveAttribute('data-state', 'syncing');

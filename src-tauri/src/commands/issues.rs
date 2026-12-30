@@ -77,20 +77,25 @@ pub async fn get_issue_detail(
                 .fetch_issue_comments(&token, &full_name, number)
                 .await
             {
-                let fetched_count = remote_comments.len() as u32;
-                let total = complete_comment_count(&remote_comments);
                 let _ = state.db.with_conn(|conn| {
                     read_state_changed |=
-                        queries::cache_remote_comments(conn, &issue_id, &remote_comments, total)?;
+                        queries::sync_full_remote_comments(conn, &issue_id, &remote_comments)?;
+                    let local_count = queries::get_issue_by_id(conn, &issue_id)
+                        .map(|i| i.comments_count)
+                        .unwrap_or(remote_comments.len() as u32);
                     read_state_changed |=
-                        queries::mark_issue_comments_read(conn, &issue_id, Some(fetched_count))?;
+                        queries::mark_issue_comments_read(conn, &issue_id, Some(local_count))?;
                     Ok(())
                 });
+                if let Ok(refreshed_issue) = state
+                    .db
+                    .with_conn(|conn| queries::get_issue_by_id(conn, &issue_id))
+                {
+                    detail.issue.comments_count = refreshed_issue.comments_count;
+                }
                 detail.comments = state
                     .db
                     .with_conn(|conn| queries::list_issue_comments(conn, &issue_id))?;
-                detail.issue.comments_count =
-                    total.unwrap_or_else(|| detail.issue.comments_count.max(fetched_count));
             }
 
             if let Some((owner, repo_name)) = full_name.split_once('/') {
@@ -338,6 +343,36 @@ pub async fn add_issue_comment(
     state.sync.nudge();
     let _ = app.emit("board:updated", ());
     Ok(optimistic_comment)
+}
+
+#[tauri::command]
+pub async fn update_issue_comment(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    issue_id: String,
+    comment_id: String,
+    body: String,
+) -> AppResult<IssueComment> {
+    let _session = auth::SESSION.read().await;
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidInput(
+            "Comment body cannot be empty".to_string(),
+        ));
+    }
+
+    let updated = state.db.transaction(|conn| {
+        let (comment, maybe_payload) =
+            queries::update_issue_comment_local(conn, &issue_id, &comment_id, trimmed)?;
+        if let Some(payload) = maybe_payload {
+            outbox::enqueue(conn, outbox::ACTION_UPDATE_COMMENT, &payload)?;
+        }
+        Ok(comment)
+    })?;
+
+    state.sync.nudge();
+    let _ = app.emit("board:updated", ());
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -802,12 +837,8 @@ pub async fn get_issue_context(
     let _ = state.db.with_conn(|conn| {
         queries::update_issue_dependencies(conn, &issue_id, &dependencies)?;
         queries::update_issue_linked_prs(conn, &issue_id, &linked_prs)?;
-        queries::cache_remote_comments(
-            conn,
-            &issue_id,
-            &comments,
-            complete_comment_count(&comments),
-        )
+        let _ = complete_comment_count(&comments);
+        queries::sync_full_remote_comments(conn, &issue_id, &comments)
     });
     let _ = app.emit("board:updated", ());
 

@@ -3,7 +3,7 @@ import { ArrowRight, Bell } from 'lucide-react';
 import { isNewIssue } from '../lib/issueReads';
 import { useMemo } from 'react';
 import { isIssueSnoozed, useWorkflow } from '../lib/workflow';
-import type { Issue } from '../lib/types';
+import type { BoardFilter, BoardSnapshot, Issue, Repository } from '../lib/types';
 import { useBoardStore } from '../store/boardStore';
 import { KanbanColumn } from './KanbanColumn';
 import { PinnedBar } from './PinnedBar';
@@ -12,8 +12,32 @@ import { useWorkspaceDnd } from './WorkspaceDnd';
 
 const EMPTY_ISSUES: Issue[] = [];
 
+export function getEmptySelectedRepos(
+  snapshot: BoardSnapshot,
+  filter: BoardFilter,
+  visibleRepoIds?: Set<string>,
+): Repository[] {
+  if (
+    filter.repoIds.length === 0 &&
+    snapshot.syncConfig.trackingMode === 'explicit' &&
+    snapshot.syncConfig.trackedRepoIds.length === 0
+  ) {
+    return [];
+  }
+  const activeRepoIds = visibleRepoIds ?? new Set(snapshot.issues.map((i) => i.repoId));
+  const searchLower = filter.search.trim().toLowerCase();
+  return snapshot.repositories.filter((repo) => {
+    if (!filter.showHiddenRepos && repo.isHidden) return false;
+    if (filter.repoIds.length > 0 && !filter.repoIds.includes(repo.id)) return false;
+    if (activeRepoIds.has(repo.id)) return false;
+    if (searchLower && !repo.fullName.toLowerCase().includes(searchLower)) return false;
+    return true;
+  });
+}
+
 export function KanbanBoard() {
   const snapshot = useBoardStore((s) => s.snapshot);
+  const filter = useBoardStore((s) => s.filter);
   const reads = useBoardStore((s) => s.issueReads);
   const markIssuesSeen = useBoardStore((s) => s.markIssuesSeen);
   const selectIssue = useBoardStore((s) => s.selectIssue);
@@ -53,6 +77,16 @@ export function KanbanBoard() {
 
     return map;
   }, [snapshot.issues, sortedColumns, privateFields, snoozeTick]);
+
+  const emptySelectedRepos = useMemo(() => {
+    const visibleRepoIds = new Set<string>();
+    for (const list of issuesByColumn.values()) {
+      for (const issue of list) {
+        visibleRepoIds.add(issue.repoId);
+      }
+    }
+    return getEmptySelectedRepos(snapshot, filter, visibleRepoIds);
+  }, [snapshot, filter, issuesByColumn]);
 
   const newIssues = useMemo(
     () => Array.from(issuesByColumn.values()).flat()
@@ -108,11 +142,12 @@ export function KanbanBoard() {
 
         <div data-board-scroll className="min-h-0 flex-1 overflow-x-auto overflow-y-hidden px-3 py-3 sm:px-4 sm:py-3.5">
           <div className="board-columns flex h-full min-w-full gap-3.5">
-            {sortedColumns.map((column) => (
+            {sortedColumns.map((column, index) => (
               <KanbanColumn
                 key={column.id}
                 column={column}
                 issues={issuesByColumn.get(column.id) ?? EMPTY_ISSUES}
+                emptyRepos={index === 0 ? emptySelectedRepos : undefined}
                 cardDisplayMode={cardDisplayMode}
                 activeIssueId={activeIssueId}
               />

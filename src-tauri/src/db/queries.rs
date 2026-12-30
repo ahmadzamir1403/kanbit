@@ -10,12 +10,13 @@ use crate::error::{AppError, AppResult};
 use crate::models::{
     BoardColumn, BoardFilter, BoardSnapshot, CreateIssueInput, Issue, IssueComment,
     IssueDependencies, IssueDetail, IssueLabel, IssuePatch, IssueState, LinkedPr, ProjectV2Summary,
-    QuickView, Repository, SubIssueRef, SyncConfig, SyncMode, SyncStatusEvent, UpdateIssuePayload,
-    UserRef, ViewCounts,
+    QuickView, Repository, SubIssueRef, SyncConfig, SyncMode, SyncStatusEvent,
+    UpdateCommentPayload, UpdateIssuePayload, UserRef, ViewCounts,
 };
 
 const SYNC_CONFIG_KEY: &str = "sync_config";
 pub const MENTIONED_ISSUE_IDS_KEY: &str = "mentioned_issue_ids";
+pub const COMMENTED_ISSUE_IDS_KEY: &str = "commented_issue_ids";
 
 // ---------------------------------------------------------------------------
 // App Settings (Key-Value)
@@ -68,6 +69,44 @@ pub fn load_mentioned_issue_ids(conn: &Connection) -> HashSet<String> {
 pub fn save_mentioned_issue_ids(conn: &Connection, ids: &[String]) -> AppResult<()> {
     let json = serde_json::to_string(ids)?;
     set_setting(conn, MENTIONED_ISSUE_IDS_KEY, &json)
+}
+
+pub fn load_commented_issue_ids(conn: &Connection) -> HashSet<String> {
+    match get_setting(conn, COMMENTED_ISSUE_IDS_KEY) {
+        Ok(Some(raw)) => serde_json::from_str::<Vec<String>>(&raw)
+            .unwrap_or_default()
+            .into_iter()
+            .collect(),
+        _ => HashSet::new(),
+    }
+}
+
+pub fn save_commented_issue_ids(conn: &Connection, ids: &[String]) -> AppResult<()> {
+    let json = serde_json::to_string(ids)?;
+    set_setting(conn, COMMENTED_ISSUE_IDS_KEY, &json)
+}
+
+/// Returns the union of GitHub-synced `commented_issue_ids` and local `issue_comments`
+/// authored by `current_user`.
+pub fn load_participated_issue_ids(
+    conn: &Connection,
+    current_user: Option<&str>,
+) -> HashSet<String> {
+    let Some(user) = current_user.map(str::trim).filter(|s| !s.is_empty()) else {
+        return HashSet::new();
+    };
+    let mut ids = load_commented_issue_ids(conn);
+    let user_lower = user.to_lowercase();
+    if let Ok(mut stmt) =
+        conn.prepare("SELECT DISTINCT issue_id FROM issue_comments WHERE LOWER(author_login) = ?1")
+    {
+        if let Ok(rows) = stmt.query_map([user_lower], |row| row.get::<_, String>(0)) {
+            for id in rows.flatten() {
+                ids.insert(id);
+            }
+        }
+    }
+    ids
 }
 
 pub fn save_sync_config(conn: &Connection, config: &SyncConfig) -> AppResult<()> {
@@ -464,7 +503,7 @@ fn upsert_issue_with_protection(
             column_id = issues.column_id,
             project_item_id = COALESCE(excluded.project_item_id, issues.project_item_id),
             parent_issue_id = COALESCE(excluded.parent_issue_id, issues.parent_issue_id),
-            enriched_at = CASE WHEN issues.updated_at = excluded.updated_at THEN issues.enriched_at END,
+            enriched_at = CASE WHEN issues.updated_at = excluded.updated_at AND issues.comments_count = excluded.comments_count THEN issues.enriched_at END,
             author_avatar_url = COALESCE(excluded.author_avatar_url, issues.author_avatar_url),
             author_login = COALESCE(excluded.author_login, issues.author_login),
             assignees_json = issues.assignees_json,
@@ -500,7 +539,7 @@ fn upsert_issue_with_protection(
             column_id = COALESCE(excluded.column_id, issues.column_id),
             project_item_id = COALESCE(excluded.project_item_id, issues.project_item_id),
             parent_issue_id = COALESCE(excluded.parent_issue_id, issues.parent_issue_id),
-            enriched_at = CASE WHEN issues.updated_at = excluded.updated_at THEN issues.enriched_at END,
+            enriched_at = CASE WHEN issues.updated_at = excluded.updated_at AND issues.comments_count = excluded.comments_count THEN issues.enriched_at END,
             author_avatar_url = COALESCE(excluded.author_avatar_url, issues.author_avatar_url),
             author_login = COALESCE(excluded.author_login, issues.author_login),
             assignees_json = excluded.assignees_json,
@@ -1197,6 +1236,7 @@ pub fn get_board_snapshot(
         .collect();
     let current_user_lower = current_user.as_deref().map(str::to_lowercase);
     let mentioned_ids = load_mentioned_issue_ids(conn);
+    let participated_ids = load_participated_issue_ids(conn, current_user.as_deref());
     let mention_handle = current_user_lower.as_deref().map(|u| format!("@{u}"));
 
     let mut view_counts = ViewCounts::default();
@@ -1238,12 +1278,23 @@ pub fn get_board_snapshot(
         if filter.unassigned && !issue.assignees.is_empty() {
             continue;
         }
+        let is_mentioned = mention_handle.as_deref().is_some_and(|handle| {
+            issue.title.to_lowercase().contains(handle)
+                || issue.body.to_lowercase().contains(handle)
+                || mentioned_ids.contains(&issue.id)
+        });
+        let is_participated =
+            current_user_lower.is_some() && participated_ids.contains(&issue.id);
+
         if let Some(ref wanted_assignee) = assignee_lower {
-            if !issue
+            let assigned_match = issue
                 .assignees
                 .iter()
-                .any(|a| a.login.to_lowercase() == *wanted_assignee)
-            {
+                .any(|a| a.login.to_lowercase() == *wanted_assignee);
+            let thread_match = filter.include_participated
+                && current_user_lower.as_deref() == Some(wanted_assignee.as_str())
+                && (is_mentioned || is_participated);
+            if !assigned_match && !thread_match {
                 continue;
             }
         }
@@ -1272,11 +1323,7 @@ pub fn get_board_snapshot(
                 .iter()
                 .any(|a| a.login.eq_ignore_ascii_case(user))
         });
-        let is_mention = mention_handle.as_deref().is_some_and(|handle| {
-            issue.title.to_lowercase().contains(handle)
-                || issue.body.to_lowercase().contains(handle)
-                || mentioned_ids.contains(&issue.id)
-        });
+        let is_mention = is_mentioned || is_participated;
 
         view_counts.board += 1;
         if is_my_issue {
@@ -1327,6 +1374,8 @@ pub fn get_board_snapshot(
         let (id, comment) = row?;
         recent_comments.entry(id).or_default().push(comment);
     }
+    let mut participated_issue_ids: Vec<String> = participated_ids.into_iter().collect();
+    participated_issue_ids.sort();
     Ok(BoardSnapshot {
         recent_comments,
         repositories,
@@ -1334,6 +1383,7 @@ pub fn get_board_snapshot(
         columns,
         issues,
         pinned_issue_ids,
+        participated_issue_ids,
         hidden_issue_count,
         sync_config,
         sync_status,
@@ -1351,13 +1401,24 @@ fn upsert_issue_comments(
     issue_id: &str,
     comments: &[IssueComment],
 ) -> AppResult<()> {
+    let protected = outbox::pending_comment_mutations(conn)?;
     for c in comments {
+        if protected.contains(&c.id) {
+            if let Some(ref avatar) = c.author_avatar_url {
+                conn.execute(
+                    "UPDATE issue_comments SET author_avatar_url = ?1 WHERE id = ?2",
+                    params![avatar, c.id],
+                )?;
+            }
+            continue;
+        }
         conn.execute(
             "INSERT INTO issue_comments (id, issue_id, author_login, author_avatar_url, body, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT(id) DO UPDATE SET
                 body = excluded.body,
-                updated_at = excluded.updated_at",
+                updated_at = excluded.updated_at,
+                author_avatar_url = COALESCE(excluded.author_avatar_url, issue_comments.author_avatar_url)",
             params![
                 c.id,
                 issue_id,
@@ -1370,6 +1431,164 @@ fn upsert_issue_comments(
         )?;
     }
     Ok(())
+}
+
+/// Persists a confirmed `UPDATE_COMMENT` response unless a newer edit is already queued.
+pub fn save_confirmed_comment_update(
+    conn: &Connection,
+    issue_id: &str,
+    comment: &IssueComment,
+    completed_job_id: i64,
+) -> AppResult<()> {
+    if outbox::has_other_pending_comment_update(conn, &comment.id, completed_job_id)? {
+        if let Some(ref avatar) = comment.author_avatar_url {
+            conn.execute(
+                "UPDATE issue_comments SET author_avatar_url = ?1 WHERE id = ?2",
+                params![avatar, comment.id],
+            )?;
+        }
+        return Ok(());
+    }
+    conn.execute(
+        "INSERT INTO issue_comments (id, issue_id, author_login, author_avatar_url, body, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(id) DO UPDATE SET
+            body = excluded.body,
+            updated_at = excluded.updated_at,
+            author_avatar_url = COALESCE(excluded.author_avatar_url, issue_comments.author_avatar_url)",
+        params![
+            comment.id,
+            issue_id,
+            comment.author_login,
+            comment.author_avatar_url,
+            comment.body,
+            comment.created_at,
+            comment.updated_at,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Reconciles the complete remote comment list for an issue: upserts remote comments
+/// (preserving pending local edits), removes deleted remote comments, and aligns `comments_count`.
+pub fn sync_full_remote_comments(
+    conn: &Connection,
+    issue_id: &str,
+    comments: &[IssueComment],
+) -> AppResult<bool> {
+    let protected = outbox::pending_comment_mutations(conn)?;
+    upsert_issue_comments(conn, issue_id, comments)?;
+
+    let remote_ids: HashSet<&str> = comments.iter().map(|c| c.id.as_str()).collect();
+    let existing_remote_ids: Vec<String> = {
+        let mut stmt = conn.prepare(
+            "SELECT id FROM issue_comments WHERE issue_id = ?1 AND id NOT LIKE 'local-comment-%'",
+        )?;
+        let rows = stmt.query_map([issue_id], |row| row.get::<_, String>(0))?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+
+    let mut deleted = 0usize;
+    for id in existing_remote_ids {
+        if !remote_ids.contains(id.as_str()) && !protected.contains(&id) {
+            deleted += conn.execute("DELETE FROM issue_comments WHERE id = ?1", [&id])?;
+        }
+    }
+
+    let local_pending_count: u32 = conn.query_row(
+        "SELECT COUNT(*) FROM issue_comments WHERE issue_id = ?1 AND id LIKE 'local-comment-%'",
+        [issue_id],
+        |row| row.get(0),
+    )?;
+    let total = comments.len() as u32 + local_pending_count;
+    let changed = conn.execute(
+        "UPDATE issues SET comments_count = ?1,
+            seen_comments_count = MIN(COALESCE(seen_comments_count, ?1), ?1)
+         WHERE id = ?2 AND comments_count != ?1",
+        params![total, issue_id],
+    )?;
+    Ok(deleted > 0 || changed > 0)
+}
+
+/// Optimistically updates a cached comment body locally.
+/// If editing an unsynced `local-comment-*` with a `PENDING` `ADD_COMMENT` job, updates that
+/// job's payload in place and returns `None`; otherwise returns an `UpdateCommentPayload` to enqueue.
+pub fn update_issue_comment_local(
+    conn: &Connection,
+    issue_id: &str,
+    comment_id: &str,
+    new_body: &str,
+) -> AppResult<(IssueComment, Option<UpdateCommentPayload>)> {
+    let trimmed = new_body.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidInput(
+            "Comment body cannot be empty".to_string(),
+        ));
+    }
+    let issue = get_issue_by_id(conn, issue_id)?;
+    let existing = conn
+        .query_row(
+            "SELECT id, author_login, author_avatar_url, body, created_at, updated_at
+             FROM issue_comments
+             WHERE id = ?1 AND issue_id = ?2",
+            params![comment_id, issue_id],
+            |row| {
+                Ok(IssueComment {
+                    id: row.get(0)?,
+                    author_login: row.get(1)?,
+                    author_avatar_url: row.get(2)?,
+                    body: row.get(3)?,
+                    created_at: row.get(4)?,
+                    updated_at: row.get(5)?,
+                })
+            },
+        )
+        .optional()?
+        .ok_or_else(|| AppError::NotFound(format!("Comment {comment_id}")))?;
+
+    let now = Utc::now().to_rfc3339();
+    conn.execute(
+        "UPDATE issue_comments SET body = ?1, updated_at = ?2 WHERE id = ?3 AND issue_id = ?4",
+        params![trimmed, now, comment_id, issue_id],
+    )?;
+
+    let updated_comment = IssueComment {
+        body: trimmed.to_string(),
+        updated_at: now,
+        ..existing.clone()
+    };
+
+    if comment_id.starts_with("local-comment-") {
+        let merged = conn.execute(
+            "UPDATE sync_outbox
+             SET payload_json = json_set(payload_json, '$.body', ?1)
+             WHERE status = ?2
+               AND action_type = ?3
+               AND json_extract(payload_json, '$.localCommentId') = ?4",
+            params![
+                trimmed,
+                outbox::STATUS_PENDING,
+                outbox::ACTION_ADD_COMMENT,
+                comment_id
+            ],
+        )?;
+        if merged > 0 {
+            return Ok((updated_comment, None));
+        }
+    }
+
+    Ok((
+        updated_comment,
+        Some(UpdateCommentPayload {
+            issue_id: issue.id,
+            repo_full_name: issue.repo_full_name,
+            issue_number: issue.number,
+            comment_id: existing.id,
+            previous_body: existing.body,
+            previous_updated_at: existing.updated_at,
+            body: trimmed.to_string(),
+        }),
+    ))
 }
 
 /// Cache remote comments without counting them as new posts. A partial page alone
@@ -1395,7 +1614,8 @@ pub fn cache_remote_comments(
     Ok(changed > 0)
 }
 
-/// Replace an already-counted optimistic reply with its GitHub counterpart.
+/// Replace an already-counted optimistic reply with its GitHub counterpart,
+/// migrating any queued `UPDATE_COMMENT` jobs referencing `local_id` to the remote ID.
 pub fn confirm_issue_comment(
     conn: &Connection,
     issue_id: &str,
@@ -1403,11 +1623,84 @@ pub fn confirm_issue_comment(
     comment: &IssueComment,
 ) -> AppResult<()> {
     let tx = conn.unchecked_transaction()?;
+    let pending_edits = outbox::pending_comment_mutations(&tx)?;
+    let has_pending_edit = pending_edits.contains(local_id);
+
+    let local_state: Option<(String, String)> = if has_pending_edit {
+        tx.query_row(
+            "SELECT body, updated_at FROM issue_comments WHERE id = ?1 AND issue_id = ?2",
+            params![local_id, issue_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?
+    } else {
+        None
+    };
+
+    if has_pending_edit {
+        // Point the earliest queued edit's rollback snapshot at the real remote comment.
+        tx.execute(
+            "UPDATE sync_outbox
+             SET payload_json = json_set(payload_json, '$.previousBody', ?1, '$.previousUpdatedAt', ?2)
+             WHERE id = (
+                 SELECT id FROM sync_outbox
+                 WHERE status IN (?3, ?4)
+                   AND action_type = ?5
+                   AND json_extract(payload_json, '$.commentId') = ?6
+                 ORDER BY id ASC
+                 LIMIT 1
+             )",
+            params![
+                comment.body,
+                comment.updated_at,
+                outbox::STATUS_PENDING,
+                outbox::STATUS_IN_FLIGHT,
+                outbox::ACTION_UPDATE_COMMENT,
+                local_id
+            ],
+        )?;
+        tx.execute(
+            "UPDATE sync_outbox
+             SET payload_json = json_set(payload_json, '$.commentId', ?1)
+             WHERE status IN (?2, ?3)
+               AND action_type = ?4
+               AND json_extract(payload_json, '$.commentId') = ?5",
+            params![
+                comment.id,
+                outbox::STATUS_PENDING,
+                outbox::STATUS_IN_FLIGHT,
+                outbox::ACTION_UPDATE_COMMENT,
+                local_id
+            ],
+        )?;
+    }
+
     tx.execute(
         "DELETE FROM issue_comments WHERE id = ?1 AND issue_id = ?2",
         params![local_id, issue_id],
     )?;
-    upsert_issue_comments(&tx, issue_id, std::slice::from_ref(comment))?;
+
+    if let Some((local_body, local_updated_at)) = local_state {
+        tx.execute(
+            "INSERT INTO issue_comments (id, issue_id, author_login, author_avatar_url, body, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(id) DO UPDATE SET
+                body = excluded.body,
+                updated_at = excluded.updated_at,
+                author_avatar_url = COALESCE(excluded.author_avatar_url, issue_comments.author_avatar_url)",
+            params![
+                comment.id,
+                issue_id,
+                comment.author_login,
+                comment.author_avatar_url,
+                local_body,
+                comment.created_at,
+                local_updated_at,
+            ],
+        )?;
+    } else {
+        upsert_issue_comments(&tx, issue_id, std::slice::from_ref(comment))?;
+    }
     tx.commit()?;
     Ok(())
 }
@@ -2685,6 +2978,7 @@ labels: &[],
                     } else {
                         Some(users[rng.range(users.len())].to_string())
                     },
+                    include_participated: rng.coin(),
                     unassigned: rng.coin(),
                     show_hidden_repos: rng.coin(),
                     include_closed: rng.coin(),
@@ -3227,6 +3521,318 @@ labels: &[],
             let old_after = get_issue_by_id(conn, "I_orig")?;
             assert_eq!(old_after.state, IssueState::Closed);
             assert!(!old_after.is_pinned);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn comment_edit_sync_protection_local_merge_id_migration_and_rollback() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_conn(|conn| {
+            let repo = seed_repo(conn);
+            let issue = make_remote_issue(RemoteIssue {
+                id: "I_edit_1",
+                repo_id: &repo.id,
+                repo_full_name: &repo.full_name,
+                number: 10,
+                title: "Comment editing",
+                body: "",
+                state: IssueState::Open,
+                column_id: Some("col-todo"),
+                author: Some("alice"),
+                assignees: &[],
+                labels: &[],
+            });
+            upsert_issue(conn, &issue)?;
+
+            let remote_c1 = IssueComment {
+                id: "IC_rem_1".to_string(),
+                author_login: "alice".to_string(),
+                author_avatar_url: None,
+                body: "Original body".to_string(),
+                created_at: "2026-01-01T00:00:00Z".to_string(),
+                updated_at: "2026-01-01T00:00:00Z".to_string(),
+            };
+            let remote_c2 = IssueComment {
+                id: "IC_rem_2".to_string(),
+                author_login: "bob".to_string(),
+                author_avatar_url: None,
+                body: "Second comment".to_string(),
+                created_at: "2026-01-01T01:00:00Z".to_string(),
+                updated_at: "2026-01-01T01:00:00Z".to_string(),
+            };
+            sync_full_remote_comments(conn, &issue.id, &[remote_c1.clone(), remote_c2.clone()])?;
+            assert_eq!(list_issue_comments(conn, &issue.id)?.len(), 2);
+
+            // Editing a remote comment enqueues UPDATE_COMMENT and protects it from stale sync.
+            let (edited, payload) =
+                update_issue_comment_local(conn, &issue.id, "IC_rem_1", "  Edited body  ")?;
+            assert_eq!(edited.body, "Edited body");
+            let payload = payload.expect("remote comment edit should enqueue outbox job");
+            let job_id = outbox::enqueue(conn, outbox::ACTION_UPDATE_COMMENT, &payload)?;
+
+            // Stale full sync with IC_rem_2 deleted must keep IC_rem_1's local edit AND delete IC_rem_2.
+            sync_full_remote_comments(conn, &issue.id, std::slice::from_ref(&remote_c1))?;
+            let after_sync = list_issue_comments(conn, &issue.id)?;
+            assert_eq!(after_sync.len(), 1);
+            assert_eq!(after_sync[0].id, "IC_rem_1");
+            assert_eq!(after_sync[0].body, "Edited body");
+            assert_eq!(get_issue_by_id(conn, &issue.id)?.comments_count, 1);
+
+            // Rollback restores original body and timestamp.
+            let outcome = outbox::record_failure(conn, job_id, "403 forbidden", true)?;
+            match outcome {
+                outbox::FailureOutcome::Exhausted { job } => {
+                    assert!(outbox::rollback_job(conn, &job)?);
+                }
+                other => panic!("expected Exhausted, got {other:?}"),
+            }
+            let restored = list_issue_comments(conn, &issue.id)?;
+            assert_eq!(restored[0].body, "Original body");
+            assert_eq!(restored[0].updated_at, "2026-01-01T00:00:00Z");
+
+            // Editing a PENDING local-comment merges into ADD_COMMENT payload without extra job.
+            let local_c = IssueComment {
+                id: "local-comment-merge".to_string(),
+                author_login: "alice".to_string(),
+                author_avatar_url: None,
+                body: "First draft".to_string(),
+                created_at: "2026-01-02T00:00:00Z".to_string(),
+                updated_at: "2026-01-02T00:00:00Z".to_string(),
+            };
+            insert_issue_comment(conn, &issue.id, &local_c)?;
+            let add_job_id = outbox::enqueue(
+                conn,
+                outbox::ACTION_ADD_COMMENT,
+                &crate::models::AddCommentPayload {
+                    local_comment_id: Some(local_c.id.clone()),
+                    issue_id: issue.id.clone(),
+                    repo_full_name: repo.full_name.clone(),
+                    issue_number: issue.number,
+                    body: "First draft".to_string(),
+                },
+            )?;
+            let (merged, maybe_payload) =
+                update_issue_comment_local(conn, &issue.id, &local_c.id, "Merged draft")?;
+            assert!(maybe_payload.is_none());
+            assert_eq!(merged.body, "Merged draft");
+            assert_eq!(outbox::pending_count(conn)?, 1);
+
+            // Simulate ADD_COMMENT IN_FLIGHT; subsequent edit enqueues UPDATE_COMMENT which waits and migrates.
+            let claimed_add = outbox::claim_next_pending(conn)?.unwrap();
+            assert_eq!(claimed_add.id, add_job_id);
+            let (_, inflight_payload) =
+                update_issue_comment_local(conn, &issue.id, &local_c.id, "Second edit")?;
+            let edit_job_id = outbox::enqueue(
+                conn,
+                outbox::ACTION_UPDATE_COMMENT,
+                &inflight_payload.expect("in-flight ADD_COMMENT edit must enqueue UPDATE_COMMENT"),
+            )?;
+            // UPDATE_COMMENT must NOT be claimed while parent ADD_COMMENT is IN_FLIGHT.
+            assert!(outbox::claim_next_pending(conn)?.is_none());
+
+            let confirmed = IssueComment {
+                id: "IC_remote_new".to_string(),
+                author_login: "alice".to_string(),
+                author_avatar_url: Some("https://avatars.githubusercontent.com/u/1".to_string()),
+                body: "Merged draft".to_string(),
+                created_at: "2026-01-02T00:00:01Z".to_string(),
+                updated_at: "2026-01-02T00:00:01Z".to_string(),
+            };
+            confirm_issue_comment(conn, &issue.id, &local_c.id, &confirmed)?;
+            outbox::mark_completed(conn, add_job_id)?;
+
+            // Confirmed row preserves local edit body and avatar.
+            let after_confirm = list_issue_comments(conn, &issue.id)?
+                .into_iter()
+                .find(|c| c.id == "IC_remote_new")
+                .unwrap();
+            assert_eq!(after_confirm.body, "Second edit");
+            assert_eq!(
+                after_confirm.author_avatar_url.as_deref(),
+                Some("https://avatars.githubusercontent.com/u/1")
+            );
+
+            // Queued UPDATE_COMMENT migrated to IC_remote_new and is now claimable.
+            let claimed_edit = outbox::claim_next_pending(conn)?.unwrap();
+            assert_eq!(claimed_edit.id, edit_job_id);
+            let migrated: UpdateCommentPayload = serde_json::from_str(&claimed_edit.payload_json)?;
+            assert_eq!(migrated.comment_id, "IC_remote_new");
+            assert_eq!(migrated.previous_body, "Merged draft");
+            assert_eq!(migrated.body, "Second edit");
+
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn include_participated_and_mentions_include_commented_threads() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_conn(|conn| {
+            let repo = seed_repo(conn);
+            let assigned = make_remote_issue(RemoteIssue {
+                id: "I_assigned",
+                repo_id: &repo.id,
+                repo_full_name: &repo.full_name,
+                number: 1,
+                title: "My task",
+                body: "",
+                state: IssueState::Open,
+                column_id: Some("col-todo"),
+                author: Some("alice"),
+                assignees: &["alice"],
+                labels: &[],
+            });
+            let remote_thread = make_remote_issue(RemoteIssue {
+                id: "I_remote_thread",
+                repo_id: &repo.id,
+                repo_full_name: &repo.full_name,
+                number: 2,
+                title: "Discussion without tag",
+                body: "No mention here",
+                state: IssueState::Open,
+                column_id: Some("col-todo"),
+                author: Some("bob"),
+                assignees: &["bob"],
+                labels: &[],
+            });
+            let local_thread = make_remote_issue(RemoteIssue {
+                id: "I_local_thread",
+                repo_id: &repo.id,
+                repo_full_name: &repo.full_name,
+                number: 3,
+                title: "Local comment thread",
+                body: "Also no mention",
+                state: IssueState::Open,
+                column_id: Some("col-todo"),
+                author: Some("carol"),
+                assignees: &["carol"],
+                labels: &[],
+            });
+            let unrelated = make_remote_issue(RemoteIssue {
+                id: "I_unrelated",
+                repo_id: &repo.id,
+                repo_full_name: &repo.full_name,
+                number: 4,
+                title: "Someone else",
+                body: "",
+                state: IssueState::Open,
+                column_id: Some("col-todo"),
+                author: Some("bob"),
+                assignees: &["bob"],
+                labels: &[],
+            });
+            upsert_issues_batch(conn, &[assigned, remote_thread, local_thread, unrelated])?;
+            save_commented_issue_ids(conn, &["I_remote_thread".to_string()])?;
+            insert_issue_comment(
+                conn,
+                "I_local_thread",
+                &IssueComment {
+                    id: "local-c-1".to_string(),
+                    author_login: "Alice".to_string(),
+                    author_avatar_url: None,
+                    body: "I commented here".to_string(),
+                    created_at: "2026-01-01T00:00:00Z".to_string(),
+                    updated_at: "2026-01-01T00:00:00Z".to_string(),
+                },
+            )?;
+
+            let snap_mine_only = get_board_snapshot(
+                conn,
+                &BoardFilter {
+                    assignee: Some("alice".to_string()),
+                    include_participated: false,
+                    ..BoardFilter::default()
+                },
+                SyncStatusEvent::default(),
+                Some("alice".to_string()),
+            )?;
+            assert_eq!(snap_mine_only.issues.len(), 1);
+            assert_eq!(snap_mine_only.issues[0].id, "I_assigned");
+
+            let snap_with_threads = get_board_snapshot(
+                conn,
+                &BoardFilter {
+                    assignee: Some("alice".to_string()),
+                    include_participated: true,
+                    ..BoardFilter::default()
+                },
+                SyncStatusEvent::default(),
+                Some("alice".to_string()),
+            )?;
+            let ids: HashSet<&str> = snap_with_threads
+                .issues
+                .iter()
+                .map(|i| i.id.as_str())
+                .collect();
+            assert_eq!(
+                ids,
+                HashSet::from(["I_assigned", "I_remote_thread", "I_local_thread"])
+            );
+            assert_eq!(snap_with_threads.view_counts.mentions, 2);
+            assert!(snap_with_threads
+                .participated_issue_ids
+                .contains(&"I_remote_thread".to_string()));
+            assert!(snap_with_threads
+                .participated_issue_ids
+                .contains(&"I_local_thread".to_string()));
+
+            let snap_mentions = get_board_snapshot(
+                conn,
+                &BoardFilter {
+                    quick_view: QuickView::Mentions,
+                    ..BoardFilter::default()
+                },
+                SyncStatusEvent::default(),
+                Some("alice".to_string()),
+            )?;
+            let mention_ids: HashSet<&str> = snap_mentions
+                .issues
+                .iter()
+                .map(|i| i.id.as_str())
+                .collect();
+            assert_eq!(
+                mention_ids,
+                HashSet::from(["I_remote_thread", "I_local_thread"])
+            );
+
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn upsert_clears_enriched_at_when_comments_count_changes() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_conn(|conn| {
+            let repo = seed_repo(conn);
+            let mut issue = make_remote_issue(RemoteIssue {
+                id: "I_cmt_cnt",
+                repo_id: &repo.id,
+                repo_full_name: &repo.full_name,
+                number: 99,
+                title: "Same timestamp new comment",
+                body: "",
+                state: IssueState::Open,
+                column_id: Some("col-todo"),
+                author: Some("alice"),
+                assignees: &[],
+                labels: &[],
+            });
+            issue.comments_count = 1;
+            upsert_issue(conn, &issue)?;
+            conn.execute(
+                "UPDATE issues SET enriched_at = datetime('now') WHERE id = ?1",
+                [&issue.id],
+            )?;
+            assert!(issues_due_for_enrichment(conn, 10)?.is_empty());
+
+            // Same updated_at, changed comments_count must clear enriched_at.
+            issue.comments_count = 2;
+            upsert_issue(conn, &issue)?;
+            assert_eq!(issues_due_for_enrichment(conn, 10)?, vec!["I_cmt_cnt"]);
             Ok(())
         })
         .unwrap();

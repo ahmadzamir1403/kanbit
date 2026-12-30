@@ -471,6 +471,29 @@ impl GitHubClient {
         login: &str,
         etag: Option<&str>,
     ) -> AppResult<ConditionalResponse<Vec<String>>> {
+        self.search_open_issue_ids_by_qualifier(token, "mentions", login, etag)
+            .await
+    }
+
+    /// Searches GitHub for open issues commented on by `login`,
+    /// paginating up to 3 pages (`per_page=100`) and returning deduplicated issue `node_id`s.
+    pub async fn search_commented_open_issue_ids(
+        &self,
+        token: &str,
+        login: &str,
+        etag: Option<&str>,
+    ) -> AppResult<ConditionalResponse<Vec<String>>> {
+        self.search_open_issue_ids_by_qualifier(token, "commenter", login, etag)
+            .await
+    }
+
+    async fn search_open_issue_ids_by_qualifier(
+        &self,
+        token: &str,
+        qualifier: &str,
+        login: &str,
+        etag: Option<&str>,
+    ) -> AppResult<ConditionalResponse<Vec<String>>> {
         let trimmed = login.trim();
         if trimmed.is_empty() {
             return Ok(ConditionalResponse::NotModified);
@@ -481,7 +504,7 @@ impl GitHubClient {
         let mut ids = Vec::new();
         for page in 1..=3 {
             let url = format!(
-                "{GITHUB_API_BASE}/search/issues?q=is:issue+is:open+mentions:{trimmed}&per_page=100&page={page}"
+                "{GITHUB_API_BASE}/search/issues?q=is:issue+is:open+{qualifier}:{trimmed}&per_page=100&page={page}"
             );
             let tag = if page == 1 { etag } else { None };
             let parsed = match self
@@ -867,24 +890,45 @@ impl GitHubClient {
         Ok(raw.into())
     }
 
-    /// Fetches a GitHub-hosted image through a strict host allowlist, manually following up to
-    /// 6 redirects without leaking `Authorization` headers to non-GitHub hosts (e.g. S3 signed URLs).
-    /// Returns a `data:<mime>;base64,<data>` URI capped at 15 MB.
-    pub async fn proxy_github_image(
+    /// Updates an existing issue comment via REST (`PATCH /repos/{full_name}/issues/comments/{id}`).
+    pub async fn patch_comment_rest(
+        &self,
+        token: &str,
+        full_name: &str,
+        comment_id: &str,
+        body: &str,
+    ) -> AppResult<IssueComment> {
+        validate_repo_full_name(full_name)?;
+        let trimmed_id = comment_id.trim();
+        if trimmed_id.is_empty() || !trimmed_id.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(AppError::InvalidInput(
+                "REST comment ID must be numeric".to_string(),
+            ));
+        }
+        let url = format!("{GITHUB_API_BASE}/repos/{full_name}/issues/comments/{trimmed_id}");
+        let resp = self
+            .http()
+            .patch(&url)
+            .header(AUTHORIZATION, Self::auth_header(token)?)
+            .header(ACCEPT, "application/vnd.github+json")
+            .json(&json!({ "body": body }))
+            .send()
+            .await?;
+
+        let raw: RestComment = self.parse_json_response(resp).await?;
+        Ok(raw.into())
+    }
+
+    async fn follow_allowlisted_image_redirects(
         &self,
         token: Option<&str>,
-        raw_url: &str,
-    ) -> AppResult<String> {
-        const MAX_IMAGE_BYTES: usize = 15 * 1024 * 1024;
-        const MAX_REDIRECTS: usize = 6;
-
-        let validated = validate_github_image_url(raw_url)?;
-        let initial_blob_parts = parse_github_blob_url(validated);
-
-        let mut current_url = validated.to_string();
+        start_url: &str,
+        max_redirects: usize,
+    ) -> AppResult<reqwest::Response> {
+        let mut current_url = start_url.to_string();
         let mut hops = 0usize;
 
-        let mut resp = loop {
+        loop {
             let host = extract_allowed_https_host(&current_url)?;
             let mut req = self.no_redirect_http().get(&current_url);
             if let Some(tok) = token {
@@ -897,7 +941,7 @@ impl GitHubClient {
             let status = res.status();
 
             if status.is_redirection() {
-                if hops >= MAX_REDIRECTS {
+                if hops >= max_redirects {
                     return Err(AppError::GitHubApi {
                         status: status.as_u16(),
                         message: "Too many redirects while fetching GitHub image".to_string(),
@@ -923,10 +967,30 @@ impl GitHubClient {
                 continue;
             }
 
-            break res;
-        };
+            return Ok(res);
+        }
+    }
 
-        // Private repo `github.com/{owner}/{repo}/blob/{branch}/{path}?raw=true` URLs return
+    /// Fetches a GitHub-hosted image through a strict host allowlist, manually following up to
+    /// 6 redirects without leaking `Authorization` headers to non-GitHub hosts (e.g. S3 signed URLs).
+    /// Returns a `data:<mime>;base64,<data>` URI capped at 15 MB.
+    pub async fn proxy_github_image(
+        &self,
+        token: Option<&str>,
+        raw_url: &str,
+    ) -> AppResult<String> {
+        const MAX_IMAGE_BYTES: usize = 15 * 1024 * 1024;
+        const MAX_REDIRECTS: usize = 6;
+
+        let validated = validate_github_image_url(raw_url)?;
+        let initial_blob_parts = parse_github_blob_url(validated);
+
+        let mut resp = self
+            .follow_allowlisted_image_redirects(token, validated, MAX_REDIRECTS)
+            .await?;
+
+        // Private repo `github.com/{owner}/{repo}/{blob|raw}/{branch}/{path}` and
+        // `raw.githubusercontent.com/{owner}/{repo}/{branch}/{path}` URLs return
         // 404/401/HTML without browser cookies; fall back cleanly to the authenticated Contents API.
         let need_contents_fallback = if !resp.status().is_success() {
             true
@@ -947,6 +1011,7 @@ impl GitHubClient {
                     .extend(["repos", &owner, &repo, "contents"])
                     .extend(path.split('/'));
                 api_url.query_pairs_mut().append_pair("ref", &branch);
+                let api_url_str = api_url.to_string();
                 let api_resp = self
                     .no_redirect_http()
                     .get(api_url)
@@ -954,8 +1019,28 @@ impl GitHubClient {
                     .header(ACCEPT, "application/vnd.github.raw+json")
                     .send()
                     .await?;
-                if api_resp.status().is_success() {
-                    resp = api_resp;
+                let resolved = if api_resp.status().is_redirection() {
+                    if let Some(loc) = api_resp.headers().get(LOCATION).and_then(|v| v.to_str().ok())
+                    {
+                        let next_url = reqwest::Url::parse(&api_url_str)
+                            .and_then(|base| base.join(loc))
+                            .map_err(|_| AppError::InvalidInput("Invalid image redirect".into()))?
+                            .to_string();
+                        validate_github_image_url(&next_url)?;
+                        self.follow_allowlisted_image_redirects(
+                            token,
+                            &next_url,
+                            MAX_REDIRECTS.saturating_sub(1),
+                        )
+                        .await?
+                    } else {
+                        api_resp
+                    }
+                } else {
+                    api_resp
+                };
+                if resolved.status().is_success() {
+                    resp = resolved;
                 }
             }
         }
@@ -1278,16 +1363,11 @@ pub fn validate_github_image_url(raw: &str) -> AppResult<&str> {
     Ok(trimmed)
 }
 
-/// Parses `https://github.com/{owner}/{repo}/blob/{branch}/{path}[?...]` into its components
+/// Parses `https://github.com/{owner}/{repo}/{blob|raw}/{branch}/{path}[?...]` or
+/// `https://raw.githubusercontent.com/{owner}/{repo}/{branch}/{path}[?...]` into its components
 /// for private-repo Contents API fallback.
 fn parse_github_blob_url(url: &str) -> Option<(String, String, String, String)> {
     let without_query = url.split(['?', '#']).next()?;
-    let path = without_query.strip_prefix("https://github.com/")?;
-    let mut parts = path.splitn(5, '/');
-    let owner = parts.next()?.to_string();
-    let repo = parts.next()?.to_string();
-    let blob = parts.next()?;
-    validate_repo_full_name(&format!("{owner}/{repo}")).ok()?;
     let decode = |part: &str| -> Option<String> {
         let text = percent_encoding::percent_decode_str(part)
             .decode_utf8()
@@ -1300,19 +1380,33 @@ fn parse_github_blob_url(url: &str) -> Option<(String, String, String, String)> 
         }
         Some(text.into_owned())
     };
-    let branch = decode(parts.next()?)?;
-    let file_path = parts
-        .next()?
+
+    let (owner, repo, branch_raw, file_path_raw) =
+        if let Some(path) = without_query.strip_prefix("https://github.com/") {
+            let mut parts = path.splitn(5, '/');
+            let owner = parts.next()?.to_string();
+            let repo = parts.next()?.to_string();
+            let kind = parts.next()?;
+            if !matches!(kind, "blob" | "raw") {
+                return None;
+            }
+            (owner, repo, parts.next()?, parts.next()?)
+        } else {
+            let path = without_query.strip_prefix("https://raw.githubusercontent.com/")?;
+            let mut parts = path.splitn(4, '/');
+            let owner = parts.next()?.to_string();
+            let repo = parts.next()?.to_string();
+            (owner, repo, parts.next()?, parts.next()?)
+        };
+
+    validate_repo_full_name(&format!("{owner}/{repo}")).ok()?;
+    let branch = decode(branch_raw)?;
+    let file_path = file_path_raw
         .split('/')
         .map(decode)
         .collect::<Option<Vec<_>>>()?
         .join("/");
-    if blob == "blob"
-        && !owner.is_empty()
-        && !repo.is_empty()
-        && !branch.is_empty()
-        && !file_path.is_empty()
-    {
+    if !owner.is_empty() && !repo.is_empty() && !branch.is_empty() && !file_path.is_empty() {
         Some((owner, repo, branch, file_path))
     } else {
         None
@@ -1469,8 +1563,14 @@ pub fn detect_image_mime(content_type: Option<&str>, bytes: &[u8]) -> Option<Str
                 base
             });
         }
-        // Only allow magic-byte sniffing when header is generic octet-stream or binary.
-        if !base.is_empty() && base != "application/octet-stream" && base != "binary/octet-stream" {
+        // Allow magic-byte sniffing for generic binary headers and GitHub Contents API raw media types.
+        let sniffable = base.is_empty()
+            || base == "application/octet-stream"
+            || base == "binary/octet-stream"
+            || base == "application/vnd.github.raw"
+            || base == "application/vnd.github.raw+json"
+            || base == "application/vnd.github.v3.raw";
+        if !sniffable {
             return None;
         }
     }
@@ -1763,12 +1863,74 @@ mod tests {
             Some("image/webp")
         );
         assert_eq!(
+            detect_image_mime(
+                Some("application/vnd.github.raw+json; charset=utf-8"),
+                &[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]
+            )
+            .as_deref(),
+            Some("image/jpeg")
+        );
+        assert_eq!(
+            detect_image_mime(
+                Some("application/vnd.github.raw"),
+                &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0]
+            )
+            .as_deref(),
+            Some("image/png")
+        );
+        assert_eq!(
+            detect_image_mime(Some("application/vnd.github.v3.raw"), b"GIF89a...").as_deref(),
+            Some("image/gif")
+        );
+        assert_eq!(
+            detect_image_mime(
+                Some("application/vnd.github.raw+json; charset=utf-8"),
+                b"<html>login</html>"
+            ),
+            None
+        );
+        assert_eq!(
             detect_image_mime(Some("text/html"), b"<html>login</html>"),
             None
         );
         assert_eq!(
             detect_image_mime(Some("image/svg+xml"), b"<svg><script/></svg>"),
             None
+        );
+        assert_eq!(
+            parse_github_blob_url(
+                "https://github.com/org/repo/blob/gh-board-assets/images/Jackie%20Kirk.jpg?raw=true"
+            ),
+            Some((
+                "org".to_string(),
+                "repo".to_string(),
+                "gh-board-assets".to_string(),
+                "images/Jackie Kirk.jpg".to_string(),
+            ))
+        );
+        assert_eq!(
+            parse_github_blob_url("https://github.com/org/repo/raw/main/assets/shot.png"),
+            Some((
+                "org".to_string(),
+                "repo".to_string(),
+                "main".to_string(),
+                "assets/shot.png".to_string(),
+            ))
+        );
+        assert_eq!(
+            parse_github_blob_url(
+                "https://raw.githubusercontent.com/org/repo/gh-board-assets/images/a.webp?token=abc"
+            ),
+            Some((
+                "org".to_string(),
+                "repo".to_string(),
+                "gh-board-assets".to_string(),
+                "images/a.webp".to_string(),
+            ))
+        );
+        assert!(
+            parse_github_blob_url("https://raw.githubusercontent.com/org/repo/main/%2e%2e/secret")
+                .is_none()
         );
     }
 }

@@ -18,7 +18,7 @@ use crate::github::{ConditionalResponse, GitHubClient};
 use crate::models::{
     AddCommentPayload, BoardColumn, CreateIssuePayload, Issue, IssueState, MoveStatusPayload,
     OutboxCompletedEvent, OutboxFailedEvent, Repository, SyncConfig, SyncMode, SyncReport,
-    SyncState, SyncStatusEvent, UpdateIssuePayload,
+    SyncState, SyncStatusEvent, UpdateCommentPayload, UpdateIssuePayload,
 };
 use crate::sync::hybrid::HybridBackend;
 use crate::sync::labels::LabelsBackend;
@@ -292,44 +292,80 @@ impl SyncEngine {
         // Pagination already visits every item. Retain unchanged rows for
         // membership reconciliation and project precedence over label updates.
         let fetching = std::time::Instant::now();
-        let mentions = async {
+        let user_search_sync = async {
             if let Ok(auth_state) = auth::auth_status(&self.db, &self.github).await {
                 if let Some(username) = auth_state.username.filter(|u| !u.trim().is_empty()) {
-                    let tag = self
-                        .db
-                        .with_conn(|conn| queries::get_setting(conn, "mentions_etag"))
-                        .ok()
-                        .flatten()
-                        .filter(|tag| !tag.is_empty());
-                    match self
-                        .github
-                        .search_mentioned_open_issue_ids(&token, &username, tag.as_deref())
-                        .await
-                    {
-                        Ok(ConditionalResponse::NotModified) => {}
-                        Ok(ConditionalResponse::Modified { data, etag }) => {
-                            if let Err(err) = self.db.with_conn(|conn| {
-                                let tx = conn.unchecked_transaction()?;
-                                queries::save_mentioned_issue_ids(&tx, &data)?;
-                                queries::set_setting(
-                                    &tx,
-                                    "mentions_etag",
-                                    etag.as_deref().unwrap_or(""),
-                                )?;
-                                tx.commit()?;
-                                Ok(())
-                            }) {
-                                warn!("Failed to persist mentioned_issue_ids: {err}");
+                    let mentions_fut = async {
+                        let tag = self
+                            .db
+                            .with_conn(|conn| queries::get_setting(conn, "mentions_etag"))
+                            .ok()
+                            .flatten()
+                            .filter(|tag| !tag.is_empty());
+                        match self
+                            .github
+                            .search_mentioned_open_issue_ids(&token, &username, tag.as_deref())
+                            .await
+                        {
+                            Ok(ConditionalResponse::NotModified) => {}
+                            Ok(ConditionalResponse::Modified { data, etag }) => {
+                                if let Err(err) = self.db.with_conn(|conn| {
+                                    let tx = conn.unchecked_transaction()?;
+                                    queries::save_mentioned_issue_ids(&tx, &data)?;
+                                    queries::set_setting(
+                                        &tx,
+                                        "mentions_etag",
+                                        etag.as_deref().unwrap_or(""),
+                                    )?;
+                                    tx.commit()?;
+                                    Ok(())
+                                }) {
+                                    warn!("Failed to persist mentioned_issue_ids: {err}");
+                                }
+                            }
+                            Err(err) => {
+                                warn!("Mention search skipped for @{username}: {err}");
                             }
                         }
-                        Err(err) => {
-                            warn!("Mention search skipped for @{username}: {err}");
+                    };
+                    let commented_fut = async {
+                        let tag = self
+                            .db
+                            .with_conn(|conn| queries::get_setting(conn, "commented_etag"))
+                            .ok()
+                            .flatten()
+                            .filter(|tag| !tag.is_empty());
+                        match self
+                            .github
+                            .search_commented_open_issue_ids(&token, &username, tag.as_deref())
+                            .await
+                        {
+                            Ok(ConditionalResponse::NotModified) => {}
+                            Ok(ConditionalResponse::Modified { data, etag }) => {
+                                if let Err(err) = self.db.with_conn(|conn| {
+                                    let tx = conn.unchecked_transaction()?;
+                                    queries::save_commented_issue_ids(&tx, &data)?;
+                                    queries::set_setting(
+                                        &tx,
+                                        "commented_etag",
+                                        etag.as_deref().unwrap_or(""),
+                                    )?;
+                                    tx.commit()?;
+                                    Ok(())
+                                }) {
+                                    warn!("Failed to persist commented_issue_ids: {err}");
+                                }
+                            }
+                            Err(err) => {
+                                warn!("Commented thread search skipped for @{username}: {err}");
+                            }
                         }
-                    }
+                    };
+                    tokio::join!(mentions_fut, commented_fut);
                 }
             }
         };
-        let (result, ()) = tokio::join!(backend.fetch_items(None, app), mentions);
+        let (result, ()) = tokio::join!(backend.fetch_items(None, app), user_search_sync);
         let batch = result?;
 
         let updated_issues = batch.persisted_issue_ids.len()
@@ -724,6 +760,31 @@ impl SyncEngine {
                     issue_number: Some(num),
                     repo_full_name: Some(payload.repo_full_name),
                     summary: format!("Commented on #{num}"),
+                })
+            }
+            outbox::ACTION_UPDATE_COMMENT => {
+                let payload: UpdateCommentPayload = serde_json::from_str(&job.payload_json)?;
+                let comment = self
+                    .github
+                    .update_comment(
+                        token,
+                        &payload.repo_full_name,
+                        &payload.comment_id,
+                        &payload.body,
+                    )
+                    .await?;
+                self.db.with_conn(|conn| {
+                    queries::save_confirmed_comment_update(conn, &payload.issue_id, &comment, job.id)
+                })?;
+
+                let num = payload.issue_number;
+                Ok(OutboxCompletedEvent {
+                    outbox_id: job.id,
+                    action_type: job.action_type.clone(),
+                    issue_id: Some(payload.issue_id),
+                    issue_number: Some(num),
+                    repo_full_name: Some(payload.repo_full_name),
+                    summary: format!("Updated comment on #{num}"),
                 })
             }
             unknown => Err(AppError::Sync(format!(

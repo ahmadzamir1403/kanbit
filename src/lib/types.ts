@@ -147,6 +147,7 @@ export interface BoardFilter {
   repoIds: string[];
   labels: string[];
   assignee: string | null;
+  includeParticipated?: boolean;
   unassigned?: boolean;
   showHiddenRepos: boolean;
   includeClosed?: boolean;
@@ -162,7 +163,10 @@ export interface ViewCounts {
 export interface FilterPreset {
   id: string;
   name: string;
-  filter: Pick<BoardFilter, 'labels' | 'assignee' | 'unassigned' | 'repoIds' | 'search'>;
+  filter: Pick<
+    BoardFilter,
+    'labels' | 'assignee' | 'includeParticipated' | 'unassigned' | 'repoIds' | 'search'
+  >;
 }
 
 export interface SyncStatusEvent {
@@ -206,11 +210,20 @@ export interface BoardSnapshot {
   repositories: Repository[];
   projects: ProjectV2Summary[];
   pinnedIssueIds: string[];
+  participatedIssueIds?: string[];
   hiddenIssueCount?: number;
   syncConfig: SyncConfig;
   syncStatus: SyncStatusEvent;
   currentUser: string | null;
   viewCounts: ViewCounts;
+}
+
+export interface AppInstallInfo {
+  version: string;
+  installKind: 'nsis' | 'msi' | 'portable' | 'macos' | 'linux' | 'preview' | string;
+  supportsSelfUpdate: boolean;
+  exePath: string;
+  installedExePath: string | null;
 }
 
 export interface CreateIssueInput {

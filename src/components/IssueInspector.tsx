@@ -38,6 +38,7 @@ import {
   Pin,
   PinOff,
   Plus,
+  RefreshCw,
   Send,
   Sparkles,
   X,
@@ -127,6 +128,10 @@ export function IssueInspector() {
   const updateIssue = useBoardStore((s) => s.updateIssue);
   const requestCloseIssue = useBoardStore((s) => s.requestCloseIssue);
   const addComment = useBoardStore((s) => s.addComment);
+  const updateComment = useBoardStore((s) => s.updateComment);
+  const refreshSelectedIssueDetail = useBoardStore(
+    (s) => s.refreshSelectedIssueDetail,
+  );
   const pushToast = useBoardStore((s) => s.pushToast);
 
   const [expanded, setExpanded] = useState(false);
@@ -198,6 +203,14 @@ export function IssueInspector() {
   // Comment composer state
   const [commentBody, setCommentBody] = useState('');
   const [isSubmittingComment, setIsSubmittingComment] = useState(false);
+  const [isRefreshingComments, setIsRefreshingComments] = useState(false);
+  const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
+  const [editingCommentBody, setEditingCommentBody] = useState('');
+  const [isSavingCommentEdit, setIsSavingCommentEdit] = useState(false);
+  const [isUploadingCommentEditImage, setIsUploadingCommentEditImage] = useState(false);
+  const [isDraggingCommentEditImage, setIsDraggingCommentEditImage] = useState(false);
+  const commentEditTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const commentEditFileInputRef = useRef<HTMLInputElement | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
 
@@ -221,6 +234,9 @@ export function IssueInspector() {
     setShowLabelInput(false);
     setShowAssigneeInput(false);
     setCommentBody('');
+    setEditingCommentId(null);
+    setEditingCommentBody('');
+    setIsSavingCommentEdit(false);
     setCopiedLink(false);
   }, [issue?.id]);
 
@@ -367,17 +383,61 @@ export function IssueInspector() {
     }
   };
 
-  const handleUploadImage = async (file: File | null, target: 'body' | 'comment') => {
+  const handleStartEditComment = (commentId: string, body: string) => {
+    setEditingCommentId(commentId);
+    setEditingCommentBody(body);
+  };
+
+  const handleCancelEditComment = () => {
+    setEditingCommentId(null);
+    setEditingCommentBody('');
+  };
+
+  const handleSaveCommentEdit = async () => {
+    if (!editingCommentId || isSavingCommentEdit || isUploadingCommentEditImage) return;
+    const trimmed = editingCommentBody.trim();
+    if (!trimmed) return;
+    setIsSavingCommentEdit(true);
+    const updated = await updateComment(issue.id, editingCommentId, trimmed);
+    setIsSavingCommentEdit(false);
+    if (updated) {
+      setEditingCommentId(null);
+      setEditingCommentBody('');
+    }
+  };
+
+  const handleRefreshComments = async () => {
+    if (isRefreshingComments) return;
+    setIsRefreshingComments(true);
+    try {
+      await refreshSelectedIssueDetail();
+    } finally {
+      setIsRefreshingComments(false);
+    }
+  };
+
+  const handleUploadImage = async (
+    file: File | null,
+    target: 'body' | 'comment' | 'commentEdit',
+  ) => {
     if (!file) return;
-    const editor = target === 'body' ? bodyTextareaRef.current : commentTextareaRef.current;
+    const editor =
+      target === 'body'
+        ? bodyTextareaRef.current
+        : target === 'comment'
+          ? commentTextareaRef.current
+          : commentEditTextareaRef.current;
     if (!editor) return;
     if (target === 'body' && isUploadingBodyImage) return;
     if (target === 'comment' && isUploadingCommentImage) return;
+    if (target === 'commentEdit' && isUploadingCommentEditImage) return;
 
     if (target === 'body') {
       setIsUploadingBodyImage(true);
-    } else {
+    } else if (target === 'comment') {
       setIsUploadingCommentImage(true);
+    } else {
+      setIsUploadingCommentEditImage(true);
     }
 
     try {
@@ -388,7 +448,13 @@ export function IssueInspector() {
         prepared.dataBase64,
       );
       if (!editor.isConnected || useBoardStore.getState().selectedIssueId !== issue.id) return;
-      appendImage(editor, prepared.filename, url, target === 'body' ? setDraftBody : setCommentBody);
+      const setter =
+        target === 'body'
+          ? setDraftBody
+          : target === 'comment'
+            ? setCommentBody
+            : setEditingCommentBody;
+      appendImage(editor, prepared.filename, url, setter);
     } catch (err) {
       pushToast({
         kind: 'error',
@@ -398,15 +464,17 @@ export function IssueInspector() {
     } finally {
       if (target === 'body') {
         setIsUploadingBodyImage(false);
-      } else {
+      } else if (target === 'comment') {
         setIsUploadingCommentImage(false);
+      } else {
+        setIsUploadingCommentEditImage(false);
       }
     }
   };
 
   const handleTextareaPaste = (
     event: ClipboardEvent<HTMLTextAreaElement>,
-    target: 'body' | 'comment',
+    target: 'body' | 'comment' | 'commentEdit',
   ) => {
     const file = extractFirstImageFile(event.clipboardData?.files);
     if (!file) return;
@@ -416,11 +484,12 @@ export function IssueInspector() {
 
   const handleTextareaDrop = (
     event: DragEvent<HTMLTextAreaElement>,
-    target: 'body' | 'comment',
+    target: 'body' | 'comment' | 'commentEdit',
   ) => {
     const file = extractFirstImageFile(event.dataTransfer?.files);
     if (target === 'body') setIsDraggingBodyImage(false);
     if (target === 'comment') setIsDraggingCommentImage(false);
+    if (target === 'commentEdit') setIsDraggingCommentEditImage(false);
     if (!file) return;
     event.preventDefault();
     void handleUploadImage(file, target);
@@ -428,7 +497,7 @@ export function IssueInspector() {
 
   const handleFilePick = (
     event: ChangeEvent<HTMLInputElement>,
-    target: 'body' | 'comment',
+    target: 'body' | 'comment' | 'commentEdit',
   ) => {
     const file = event.target.files?.[0] ?? null;
     event.target.value = '';
@@ -1212,9 +1281,23 @@ export function IssueInspector() {
                 <span>Public on GitHub</span>
               </span>
             </div>
-            <span className="tabular-nums text-[13px] text-[var(--text-muted)]">
-              {comments.length}
-            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void handleRefreshComments()}
+                disabled={isRefreshingComments}
+                aria-label="Refresh comments"
+                title="Refresh comments"
+                className="flex h-6 w-6 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 ui-transition-colors"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${isRefreshingComments ? 'animate-spin' : ''}`}
+                />
+              </button>
+              <span className="tabular-nums text-[13px] text-[var(--text-muted)]">
+                {comments.length}
+              </span>
+            </div>
           </div>
 
           {isLoadingDetail && comments.length === 0 ? (
@@ -1228,19 +1311,131 @@ export function IssueInspector() {
             </p>
           ) : (
             <div className="divide-y divide-[var(--border-subtle)]">
-              {comments.map((comment) => (
-                <article key={comment.id} className="py-3 first:pt-0">
-                  <div className="mb-1.5 flex items-center justify-between gap-2 text-[13px]">
-                    <span className="font-medium text-[var(--text-primary)]">
-                      <UserAvatar login={comment.authorLogin} url={comment.authorAvatarUrl} size={20} /> @{comment.authorLogin}
-                    </span>
-                    <span className="tabular-nums text-[var(--text-muted)]">
-                      {formatRelativeTime(comment.createdAt)}
-                    </span>
-                  </div>
-                  <MarkdownContent content={comment.body} />
-                </article>
-              ))}
+              {comments.map((comment) => {
+                const isOwnComment = Boolean(
+                  snapshot.currentUser &&
+                    comment.authorLogin.toLowerCase() ===
+                      snapshot.currentUser.toLowerCase(),
+                );
+                const isEditing = editingCommentId === comment.id;
+                const isEdited = Boolean(
+                  comment.updatedAt &&
+                    comment.createdAt &&
+                    comment.updatedAt !== comment.createdAt,
+                );
+                return (
+                  <article key={comment.id} className="group/comment py-3 first:pt-0">
+                    <div className="mb-1.5 flex items-center justify-between gap-2 text-[13px]">
+                      <span className="min-w-0 truncate font-medium text-[var(--text-primary)]">
+                        <UserAvatar login={comment.authorLogin} url={comment.authorAvatarUrl} size={20} /> @{comment.authorLogin}
+                      </span>
+                      <div className="flex shrink-0 items-center gap-1.5 text-[var(--text-muted)]">
+                        {isOwnComment && !isEditing && (
+                          <button
+                            type="button"
+                            onClick={() => handleStartEditComment(comment.id, comment.body)}
+                            aria-label="Edit comment"
+                            title="Edit comment"
+                            className="flex h-6 w-6 items-center justify-center rounded text-[var(--text-muted)] opacity-65 hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] hover:opacity-100 focus:opacity-100 group-hover/comment:opacity-100 ui-transition-colors"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                        <span className="tabular-nums">
+                          {formatRelativeTime(comment.createdAt)}
+                          {isEdited ? ' · edited' : ''}
+                        </span>
+                      </div>
+                    </div>
+                    {isEditing ? (
+                      <div className="space-y-2">
+                        <input
+                          ref={commentEditFileInputRef}
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp,image/gif"
+                          onChange={(e) => handleFilePick(e, 'commentEdit')}
+                          className="hidden"
+                          aria-label="Attach image to edited comment"
+                        />
+                        <MarkdownTextarea
+                          ref={commentEditTextareaRef}
+                          repoFullName={issue.repoFullName}
+                          value={editingCommentBody}
+                          onValueChange={setEditingCommentBody}
+                          onPaste={(e) => handleTextareaPaste(e, 'commentEdit')}
+                          onDragOver={(e) => {
+                            e.preventDefault();
+                            setIsDraggingCommentEditImage(true);
+                          }}
+                          onDragLeave={() => setIsDraggingCommentEditImage(false)}
+                          onDrop={(e) => handleTextareaDrop(e, 'commentEdit')}
+                          onKeyDown={(e) => {
+                            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                              e.preventDefault();
+                              void handleSaveCommentEdit();
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              handleCancelEditComment();
+                            }
+                          }}
+                          autoFocus
+                          rows={4}
+                          aria-label="Edit comment body"
+                          className={[
+                            'w-full resize-y rounded-md border bg-[var(--bg-surface)] p-2.5 text-[14px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none ui-transition-colors',
+                            isDraggingCommentEditImage
+                              ? 'border-[var(--accent)] bg-[var(--accent-subtle)]'
+                              : 'border-[var(--border-default)]',
+                          ].join(' ')}
+                        />
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => commentEditFileInputRef.current?.click()}
+                            disabled={isUploadingCommentEditImage}
+                            className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[13px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50 ui-transition-colors"
+                          >
+                            {isUploadingCommentEditImage ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent-hover)]" />
+                            ) : (
+                              <ImagePlus className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                            )}
+                            <span>{isUploadingCommentEditImage ? 'Uploading...' : 'Attach image'}</span>
+                          </button>
+
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={handleCancelEditComment}
+                              className="inline-flex h-7 items-center rounded-md px-2.5 text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] ui-transition-colors"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleSaveCommentEdit()}
+                              disabled={
+                                !editingCommentBody.trim() ||
+                                isSavingCommentEdit ||
+                                isUploadingCommentEditImage
+                              }
+                              className="inline-flex h-7 items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 text-[13px] font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-50 ui-transition-colors"
+                            >
+                              {isSavingCommentEdit && (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              )}
+                              <span>Save</span>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <MarkdownContent content={comment.body} />
+                    )}
+                  </article>
+                );
+              })}
             </div>
           )}
         </section>

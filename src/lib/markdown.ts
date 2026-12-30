@@ -259,7 +259,14 @@ export function appendImage(
   url: string,
   setValue: (value: string) => void,
 ) {
+  const safeName =
+    filename
+      .replace(/[\r\n]+/g, ' ')
+      .replace(/\[/g, '\\[')
+      .replace(/\]/g, '\\]')
+      .trim() || 'image';
+  const safeUrl = url.trim().replace(/\(/g, '%28').replace(/\)/g, '%29');
   const end = editor.value.length;
-  editor.setRangeText(`\n![${filename}](${url})`, end, end, 'preserve');
+  editor.setRangeText(`\n![${safeName}](${safeUrl})`, end, end, 'preserve');
   setValue(editor.value);
 }
